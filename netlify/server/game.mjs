@@ -176,6 +176,7 @@ export function createRoom(options = {}) {
       layers: room.layers,
       winner: room.winner,
       interval: room.interval,
+      passInterval: room.interval,
       players: seats.map((seat) => ({ id: seat.id, isBot: seat.isBot })),
     });
   }

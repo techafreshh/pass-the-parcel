@@ -11,6 +11,7 @@ const publicDir = path.resolve(here, "../../public");
 const PORT = Number(process.env.PORT || 8888);
 
 const MAX_SEATS = 6;
+const TAP_COOLDOWN_MS = 500;
 const ID_ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789";
 const DEAD_SOCKET_RELEASE_MS = 15000;
 const UNCONNECTED_SEAT_EXPIRY_MS = 60000;
@@ -102,6 +103,7 @@ function publicState(room) {
     layers: snap.layers,
     winner: snap.winner,
     interval: snap.interval,
+    passInterval: snap.interval,
   };
 }
 
@@ -254,6 +256,23 @@ function bad(res, status, message) {
   return res.status(status).json({ error: message });
 }
 
+// Wall-clock tempo guard: one counted tap per seat per TAP_COOLDOWN_MS.
+// The pure core keeps its own 2-tick cooldown; this map paces wall-clock
+// spam over HTTP and WS. Only counted taps move the window.
+function tryTempoTap(room, playerId, nowMs) {
+  if (!room.lastTapMs || !(room.lastTapMs instanceof Map)) room.lastTapMs = new Map();
+  const last = room.lastTapMs.get(playerId);
+  if (last !== undefined && nowMs - last < TAP_COOLDOWN_MS) return false;
+  let counted = false;
+  try {
+    counted = room.game.tap(playerId);
+  } catch {
+    return false;
+  }
+  if (counted) room.lastTapMs.set(playerId, nowMs);
+  return counted;
+}
+
 const app = express();
 const startedAt = Date.now();
 let ticks = 0;
@@ -296,6 +315,7 @@ app.post("/api/rooms", (req, res) => {
     createdAt: Date.now(),
     sockets: new Set(),
     releaseTimers: new Map(),
+    lastTapMs: new Map(),
   };
   rooms.set(roomId, room);
   const playerId = `p-${newId(6)}`;
@@ -390,7 +410,9 @@ app.post("/api/rooms/:id/tap", (req, res) => {
   if (body !== null && typeof body !== "object") return bad(res, 400, "body must be a JSON object");
   const input = typeof body === "object" && !Array.isArray(body) ? body : null;
   if (!input) return bad(res, 400, "body must be a JSON object");
-  const playerId = typeof input.playerId === "string" ? input.playerId : getPid(req);
+  const cookiePid = getPid(req);
+  const bodyPid = typeof input.playerId === "string" ? input.playerId : null;
+  const playerId = cookiePid ?? bodyPid;
   if (!playerId) return bad(res, 400, "playerId is required");
   let known = false;
   try {
@@ -405,12 +427,7 @@ app.post("/api/rooms/:id/tap", (req, res) => {
   if (!known) {
     return bad(res, 400, "unknown player");
   }
-  let counted = false;
-  try {
-    counted = room.game.tap(playerId);
-  } catch {
-    counted = false;
-  }
+  const counted = tryTempoTap(room, playerId, Date.now());
   const out = { roomId: room.id, ...publicState(room) };
   if (counted) {
     try {
@@ -618,7 +635,7 @@ wss.on("connection", (socket, req) => {
       if (!room.game) return;
       let counted = false;
       try {
-        counted = room.game.tap(tapPid);
+        counted = tryTempoTap(room, tapPid, Date.now());
       } catch {
         return;
       }
