@@ -70,8 +70,14 @@ test("create returns 201 with roomId/state shape and pid cookie", async (t) => {
   assert.equal(typeof body.state, "string");
   const cookies = cookiesOf(res);
   assert.ok(cookies.includes("pid="), `expected pid cookie, got: ${cookies}`);
-  // Creator holds no seat yet so capacity arithmetic starts at zero.
-  assert.deepEqual(body.seats ?? [], []);
+  // Creator holds a seat immediately; three named bot cousins fill to 4.
+  assert.equal((body.seats ?? []).length, 1);
+  assert.equal((body.players ?? []).length, 4);
+  assert.equal(body.players.filter((p) => p.bot === true).length, 3);
+  for (const p of body.players) {
+    if (p.bot === true) assert.ok(!("pid" in p), `bot must omit pid: ${JSON.stringify(p)}`);
+    else assert.equal(p.pid, p.id);
+  }
 });
 
 test("get round-trips the created room with 200 and string state", async (t) => {
@@ -86,13 +92,14 @@ test("get round-trips the created room with 200 and string state", async (t) => 
   assert.equal(typeof body.state, "string");
 });
 
-test("six joins succeed with distinct seats, seventh is 409", async (t) => {
+test("five more joins fill six human seats, seventh is 409", async (t) => {
   const base = await startServer(t);
   const created = await createRoom(base, {});
   assert.equal(created.status, 201);
-  const { roomId } = await created.json();
-  const ids = [];
-  for (let i = 0; i < 6; i += 1) {
+  const made = await created.json();
+  const { roomId } = made;
+  const ids = [made.playerId];
+  for (let i = 0; i < 5; i += 1) {
     const res = await fetch(`${base}/api/rooms/${roomId}/join`, {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -106,6 +113,10 @@ test("six joins succeed with distinct seats, seventh is 409", async (t) => {
     ids.push(body.playerId);
   }
   assert.equal(new Set(ids).size, 6, "playerIds must be distinct");
+  const state = await (await fetch(`${base}/api/rooms/${roomId}`)).json();
+  assert.equal(state.seats.length, 6);
+  assert.equal(state.players.length, 6);
+  assert.equal(state.players.filter((p) => p.bot === true).length, 0);
   const full = await fetch(`${base}/api/rooms/${roomId}/join`, {
     method: "POST",
     headers: { "content-type": "application/json" },
