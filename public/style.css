@@ -231,6 +231,92 @@ p.sub {
   display: none;
 }
 
+.winner {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  opacity: 1;
+  width: min(92%, 260px);
+  max-width: 100%;
+  padding: 16px 18px;
+  text-align: center;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  color: var(--ink);
+  box-shadow: 0 12px 32px rgb(0 0 0 / 0.5);
+  transition: opacity 240ms var(--ease-settle), transform 240ms var(--ease-settle);
+  z-index: 4;
+}
+
+.winner[hidden] {
+  display: none;
+}
+
+.winner-prize {
+  font-weight: 700;
+  font-size: 18px;
+}
+
+.winner-name {
+  margin-top: 4px;
+  font-size: 14px;
+  color: var(--muted);
+}
+
+.winner-history {
+  list-style: none;
+  margin: 10px 0 0;
+  padding: 0;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.winner-history li {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+#play-again,
+#winner-share {
+  display: block;
+  width: 100%;
+  margin-top: 12px;
+  padding: 10px 14px;
+  border-radius: var(--r-md);
+  border: 1px solid var(--line);
+  background: var(--bg);
+  color: var(--ink);
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
+  transition: transform 180ms var(--ease-hop), filter 160ms ease;
+}
+
+#play-again {
+  background: var(--lamp);
+  border-color: var(--lamp);
+  color: #1d1a16;
+}
+
+#play-again:hover,
+#winner-share:hover {
+  filter: brightness(1.06);
+}
+
+#play-again:focus-visible,
+#winner-share:focus-visible {
+  outline: 3px solid var(--berry);
+  outline-offset: 2px;
+}
+
+#play-again:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
 .reveal-name {
   font-weight: 700;
   font-size: 16px;
@@ -367,6 +453,11 @@ p.sub {
   }
 
   .reveal-card {
+    transition: opacity 120ms ease !important;
+    transform: translate(-50%, -50%) !important;
+  }
+
+  .winner {
     transition: opacity 120ms ease !important;
     transform: translate(-50%, -50%) !important;
   }

@@ -15,6 +15,27 @@ export const REVEAL_TICKS = 12;
 // Documentation only: the pure module never runs timers.
 export const TICK_MS = 250;
 
+// Prize deck: every layer unwraps one treat and the final layer always
+// names the grand-prize card. Rooms with more layers than non-prize cards
+// cycle the non-prize cards; the last card is the prize by definition.
+export const DECK = [
+  "Chocolate Button",
+  "Jelly Sweet",
+  "Sticker Sheet",
+  "Toy Whistle",
+  "Grand Prize",
+];
+
+// Maps a 0-based reveal index to a deck card so the final reveal of any
+// layer count always names the last (prize) card.
+export function cardFor(revealIndex, totalLayers) {
+  const last = DECK[DECK.length - 1];
+  if (!Number.isInteger(revealIndex) || revealIndex < 0) return DECK[0];
+  if (!Number.isInteger(totalLayers) || totalLayers < 1) return DECK[0];
+  if (revealIndex >= totalLayers - 1) return last;
+  return DECK[revealIndex % (DECK.length - 1)];
+}
+
 // Seeded RNG (mulberry32): unsigned-32 state, returns () => [0, 1).
 export function mulberry32(seed) {
   let a = Number(seed) >>> 0;
@@ -66,12 +87,15 @@ export function createRoom(options = {}) {
     seed,
     players: seats,
     layers,
+    totalLayers: layers,
     state: "lobby",
     ticks: 0,
     holderIndex: 0,
     holder: seats[0].id,
     stopTick: null,
     winner: null,
+    prize: DECK[DECK.length - 1],
+    reveals: [],
     interval: PASS_TICKS,
     nextPassAt: null,
     revealAt: null,
@@ -86,7 +110,9 @@ export function createRoom(options = {}) {
 
   // Awards exactly one layer for the stop at the current tick. On the final
   // layer the parcel is forced onto the earliest-joined human when one
-  // exists; otherwise the natural holder wins.
+  // exists; otherwise the natural holder wins. Every award appends one
+  // `{ holder, card }` entry to the reveal history, the final card always
+  // naming the prize.
   function resolveStop() {
     let winnerId = seats[room.holderIndex].id;
     if (room.layers === 1) {
@@ -96,6 +122,7 @@ export function createRoom(options = {}) {
         winnerId = seats[humanIndex].id;
       }
     }
+    room.reveals.push({ holder: winnerId, card: cardFor(room.reveals.length, room.totalLayers) });
     room.layers -= 1;
     if (room.layers === 0) {
       room.state = "finished";
@@ -112,6 +139,8 @@ export function createRoom(options = {}) {
     room.ticks = 0;
     setHolder(0);
     room.winner = null;
+    room.prize = DECK[DECK.length - 1];
+    room.reveals = [];
     room.interval = PASS_TICKS;
     room.nextPassAt = PASS_TICKS;
     room.revealAt = null;
@@ -175,6 +204,8 @@ export function createRoom(options = {}) {
       stopTick: room.stopTick,
       layers: room.layers,
       winner: room.winner,
+      prize: DECK[DECK.length - 1],
+      reveals: Object.freeze(room.reveals.map((r) => Object.freeze({ holder: r.holder, card: r.card }))),
       interval: room.interval,
       passInterval: room.interval,
       players: seats.map((seat) => ({ id: seat.id, isBot: seat.isBot })),
