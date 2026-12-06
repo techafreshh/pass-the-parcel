@@ -189,6 +189,36 @@
     }
   }
 
+  function renderWinner(msg) {
+    var overlay = document.querySelector(".winner");
+    if (!overlay) return;
+    var state = msg && msg.state;
+    if (state !== "finished") {
+      overlay.hidden = true;
+      return;
+    }
+    var prize = msg && typeof msg.prize === "string" && msg.prize !== "" ? msg.prize : "Prize";
+    var prizeEl = overlay.querySelector(".winner-prize");
+    if (prizeEl) prizeEl.textContent = prize;
+    else overlay.setAttribute("data-prize", prize);
+    var nameEl = overlay.querySelector(".winner-name");
+    if (nameEl) nameEl.textContent = msg.winner != null ? playerNameOf(msg.players, msg.winner) : "";
+    var list = overlay.querySelector(".winner-history");
+    if (list) {
+      list.textContent = "";
+      var reveals = msg && Array.isArray(msg.reveals) ? msg.reveals : [];
+      for (var i = 0; i < reveals.length; i += 1) {
+        var entry = reveals[i] || {};
+        var li = document.createElement("li");
+        var who = entry.holder != null ? playerNameOf(msg.players, entry.holder) : "";
+        var card = entry.card != null && entry.card !== "" ? String(entry.card) : "";
+        li.textContent = who !== "" && card !== "" ? who + " unwrapped " + card : card || who;
+        list.appendChild(li);
+      }
+    }
+    overlay.hidden = false;
+  }
+
   function updateRoundButtons(state) {
     lastRoundState = state;
     var startBtn = $("start-btn");
@@ -377,7 +407,10 @@
         stopMelody();
         playStop();
       } else if (kind === "reveal") playShimmer();
-      else if (kind === "finish") stopMelody();
+      else if (kind === "finish") {
+        stopMelody();
+        playShimmer();
+      }
     } catch {
       // Audio must never break the event path.
     }
@@ -437,6 +470,11 @@
           renderReveal(msg);
         } catch {
           // Reveal failures must never break the state path.
+        }
+        try {
+          renderWinner(msg);
+        } catch {
+          // Winner failures must never break the state path.
         }
         try {
           updateRoundButtons(msg.state);
@@ -689,10 +727,66 @@
         }
       });
     }
+    var againBtn = $("play-again");
+    if (againBtn) {
+      againBtn.addEventListener("click", function () {
+        if (!roomId) {
+          setStatus("no room", false);
+          return;
+        }
+        againBtn.disabled = true;
+        fetch("/api/rooms/" + encodeURIComponent(roomId) + "/reset", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          credentials: "same-origin",
+          body: JSON.stringify({}),
+        })
+          .then(function (res) {
+            if (!res.ok) setStatus("replay failed", false);
+          })
+          .catch(function () {
+            setStatus("replay failed", false);
+          })
+          .finally(function () {
+            try {
+              againBtn.disabled = false;
+            } catch {
+              // Gating must never throw the control path.
+            }
+          });
+      });
+    }
+  }
+
+  function wireWinnerShare() {
+    var btn = $("winner-share");
+    if (!btn) return;
+    var original = btn.textContent;
+    btn.addEventListener("click", function () {
+      var link = window.location.href;
+      function done() {
+        btn.textContent = "Copied!";
+        setTimeout(function () {
+          btn.textContent = original;
+        }, 1500);
+      }
+      try {
+        if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+          navigator.clipboard.writeText(link).then(done, function () {
+            fallbackCopy(link, done);
+          });
+        } else {
+          fallbackCopy(link, done);
+        }
+      } catch {
+        fallbackCopy(link, done);
+      }
+    });
   }
 
   wireCopyLink();
   wireRoundControls();
+  wireWinnerShare();
   wireMuteButton();
   boot();
 })();
