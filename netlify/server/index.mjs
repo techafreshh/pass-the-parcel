@@ -100,7 +100,9 @@ app.post("/api/rooms", (req, res) => {
   while (rooms.has(roomId)) roomId = newId(6);
   const room = { id: roomId, seed, layers, seats: [], game: null, createdAt: Date.now() };
   rooms.set(roomId, room);
-  return res.status(201).json({ roomId, state: "lobby", ...publicState(room) });
+  const playerId = `p-${newId(6)}`;
+  res.setHeader("Set-Cookie", `pid=${encodeURIComponent(playerId)}; Path=/; Max-Age=31536000; SameSite=Lax`);
+  return res.status(201).json({ roomId, playerId, state: "lobby", ...publicState(room) });
 });
 
 app.get("/api/rooms/:id", (req, res) => {
