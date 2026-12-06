@@ -1,11 +1,14 @@
 :root {
-  --bg: #10100f;
-  --surface: #191917;
-  --line: #2b2b27;
-  --ink: #f4efe6;
-  --muted: #a9a294;
-  --lamp: #e8b04b;
-  --berry: #c4557a;
+  --bg: #0B1418;
+  --surface: #132025;
+  --surface-2: #1B2A30;
+  --line: #26383F;
+  --ink: #F3ECDD;
+  --muted: #93A6AA;
+  --lamp: #F0B968;
+  --berry: #C2554F;
+  --frost: #8FC7D6;
+  --good: #7AC48D;
   --r-md: 14px;
   --ease-hop: cubic-bezier(0.34, 1.4, 0.64, 1);
   --ease-settle: cubic-bezier(.22, .61, .36, 1);
@@ -15,16 +18,35 @@
   box-sizing: border-box;
 }
 
+html,
+body {
+  overflow-x: hidden;
+  overflow-x: clip;
+}
+
+img,
+ul,
+main,
+#stage {
+  max-width: 100%;
+}
+
 body {
   margin: 0;
   min-height: 100dvh;
   display: grid;
   place-items: center;
-  background:
-    radial-gradient(120% 90% at 50% 0%, #1d1a16 0%, var(--bg) 60%);
+  background: radial-gradient(120% 90% at 50% 0%, rgb(240 185 104 / 0.1) 0%, var(--bg) 62%);
+  background-color: var(--bg);
   color: var(--ink);
   font: 16px/1.5 ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
   padding: 24px;
+}
+
+h1,
+.winner-prize,
+.reveal-name {
+  font-family: Georgia, "Iowan Old Style", "Palatino Linotype", serif;
 }
 
 main {
@@ -42,7 +64,6 @@ main::before {
   position: absolute;
   inset: -40% -20% auto;
   height: 70%;
-  background: radial-gradient(closest-side, rgb(232 176 75 / 0.12), transparent 70%);
   pointer-events: none;
 }
 
@@ -83,6 +104,10 @@ p.sub {
   letter-spacing: 0.08em;
 }
 
+#presence {
+  color: var(--frost);
+}
+
 #ring {
   list-style: none;
   margin: 16px 0 0;
@@ -92,7 +117,7 @@ p.sub {
   gap: 10px;
   border: 1px solid var(--line);
   border-radius: var(--r-md);
-  background: rgb(0 0 0 / 0.2);
+  background: var(--surface-2);
 }
 
 .seat {
@@ -103,7 +128,7 @@ p.sub {
   padding: 10px 12px;
   border: 1px solid var(--line);
   border-radius: var(--r-md);
-  background: var(--bg);
+  background: var(--surface-2);
   transition: border-color 160ms ease, transform 220ms var(--ease-hop);
 }
 
@@ -133,7 +158,7 @@ p.sub {
 
 .seat.is-self .seat-dot {
   background: var(--lamp);
-  box-shadow: 0 0 0 4px rgb(232 176 75 / 0.15);
+  box-shadow: 0 0 0 4px rgb(240 185 104 / 0.15);
 }
 
 #stage {
@@ -151,7 +176,7 @@ p.sub {
   display: block;
   border: 1px solid var(--line);
   border-radius: 50%;
-  background: rgb(0 0 0 / 0.2);
+  background: var(--surface-2);
 }
 
 #stage .seat {
@@ -162,7 +187,11 @@ p.sub {
 }
 
 .seat.is-holder {
-  border-color: var(--lamp);
+  border-color: var(--berry);
+}
+
+.seat.is-holder .seat-dot {
+  background: var(--berry);
 }
 
 .parcel {
@@ -188,7 +217,7 @@ p.sub {
   bottom: 0;
   width: 8px;
   margin-left: -4px;
-  background: #F3ECDD;
+  background: var(--ink);
 }
 
 .parcel::after {
@@ -199,7 +228,7 @@ p.sub {
   right: 0;
   height: 8px;
   margin-top: -4px;
-  background: #F3ECDD;
+  background: var(--ink);
 }
 
 .reveal-card {
@@ -279,15 +308,20 @@ p.sub {
   white-space: nowrap;
 }
 
+#start-btn,
+#tap-btn,
+#mute-btn,
+.btn-ghost,
+#copy-link,
 #play-again,
 #winner-share {
   display: block;
   width: 100%;
   margin-top: 12px;
-  padding: 10px 14px;
+  padding: 12px 16px;
   border-radius: var(--r-md);
   border: 1px solid var(--line);
-  background: var(--bg);
+  background: var(--surface-2);
   color: var(--ink);
   font: inherit;
   font-weight: 700;
@@ -295,23 +329,39 @@ p.sub {
   transition: transform 180ms var(--ease-hop), filter 160ms ease;
 }
 
+#start-btn,
+#copy-link,
 #play-again {
   background: var(--lamp);
   border-color: var(--lamp);
-  color: #1d1a16;
+  color: #0B1418;
 }
 
+#start-btn:hover,
+#tap-btn:hover,
+#mute-btn:hover,
+.btn-ghost:hover,
+#copy-link:hover,
 #play-again:hover,
 #winner-share:hover {
   filter: brightness(1.06);
 }
 
+#start-btn:focus-visible,
+#tap-btn:focus-visible,
+#mute-btn:focus-visible,
+.btn-ghost:focus-visible,
+#copy-link:focus-visible,
 #play-again:focus-visible,
-#winner-share:focus-visible {
+#winner-share:focus-visible,
+button:focus-visible {
   outline: 3px solid var(--berry);
   outline-offset: 2px;
 }
 
+#start-btn:disabled,
+#tap-btn:disabled,
+#mute-btn:disabled,
 #play-again:disabled {
   opacity: 0.45;
   cursor: not-allowed;
@@ -328,67 +378,8 @@ p.sub {
   color: var(--muted);
 }
 
-#start-btn,
-#tap-btn {
-  display: block;
-  width: 100%;
-  margin-top: 12px;
-  padding: 12px 16px;
-  border-radius: var(--r-md);
-  border: 1px solid var(--line);
-  background: var(--bg);
-  color: var(--ink);
-  font: inherit;
-  font-weight: 700;
-  cursor: pointer;
-  transition: transform 180ms var(--ease-hop), filter 160ms ease;
-}
-
-#start-btn {
-  background: var(--lamp);
-  border-color: var(--lamp);
-  color: #1d1a16;
-}
-
-#start-btn:hover,
-#tap-btn:hover {
-  filter: brightness(1.06);
-}
-
-#start-btn:focus-visible,
-#tap-btn:focus-visible {
-  outline: 3px solid var(--berry);
-  outline-offset: 2px;
-}
-
-#start-btn:disabled,
-#tap-btn:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
-}
-
 #copy-link {
-  display: block;
-  width: 100%;
   margin-top: 16px;
-  padding: 12px 16px;
-  border-radius: var(--r-md);
-  border: 1px solid var(--lamp);
-  background: var(--lamp);
-  color: #1d1a16;
-  font: inherit;
-  font-weight: 700;
-  cursor: pointer;
-  transition: transform 180ms var(--ease-hop), filter 160ms ease;
-}
-
-#copy-link:hover {
-  filter: brightness(1.06);
-}
-
-#copy-link:focus-visible {
-  outline: 3px solid var(--berry);
-  outline-offset: 2px;
 }
 
 .share-hint {
@@ -402,6 +393,14 @@ p.sub {
   margin: 14px 0 0;
   font-size: 13px;
   color: var(--muted);
+}
+
+.status.is-ok {
+  color: var(--good);
+}
+
+.status.is-live {
+  color: var(--frost);
 }
 
 @media (max-width: 360px) {
@@ -435,8 +434,44 @@ p.sub {
 
   #start-btn,
   #tap-btn,
+  #mute-btn,
   #copy-link {
     width: 100%;
+  }
+}
+
+@media (min-width: 768px) {
+  body {
+    padding: 32px;
+  }
+
+  main {
+    width: min(640px, 100%);
+    padding: 32px;
+  }
+
+  #stage {
+    width: min(100%, 360px);
+  }
+
+  #ring {
+    gap: 12px;
+    padding: 18px;
+  }
+}
+
+@media (min-width: 1440px) {
+  body {
+    padding: 40px;
+  }
+
+  main {
+    width: min(680px, 100%);
+    margin-inline: auto;
+  }
+
+  #stage {
+    width: min(100%, 380px);
   }
 }
 

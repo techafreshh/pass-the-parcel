@@ -681,6 +681,12 @@
       var tapBtn = $("tap-btn");
       var btn = document.createElement("button");
       btn.id = "mute-btn";
+      // Shared ghost-button styling lives in style.css; the hook is best-effort only.
+      try {
+        btn.classList.add("btn-ghost");
+      } catch {
+        // Class hook is best-effort only.
+      }
       btn.type = "button";
       btn.textContent = "Mute";
       btn.addEventListener("click", function () {
