@@ -84,13 +84,13 @@ function publicState(room) {
     seats,
   };
   if (!room.game) {
-    return { ...base, state: "lobby", ticks: 0, holder: null, winner: null };
+    return { ...base, state: "lobby", ticks: 0, holder: null, winner: null, prize: null, reveals: [] };
   }
   if (!snap) {
     try {
       snap = room.game.getState();
     } catch {
-      return { ...base, state: "lobby", ticks: 0, holder: null, winner: null };
+      return { ...base, state: "lobby", ticks: 0, holder: null, winner: null, prize: null, reveals: [] };
     }
   }
   return {
@@ -102,6 +102,8 @@ function publicState(room) {
     stopTick: snap.stopTick,
     layers: snap.layers,
     winner: snap.winner,
+    prize: snap.prize ?? null,
+    reveals: snap.reveals ?? [],
     interval: snap.interval,
     passInterval: snap.interval,
   };
@@ -470,6 +472,29 @@ app.post("/api/rooms/:id/step", (req, res) => {
   }
   try {
     for (const kind of kinds) emitEvent(room, kind);
+  } catch {
+    // Notify must never break the HTTP path.
+  }
+  return res.json(out);
+});
+
+app.post("/api/rooms/:id/reset", (req, res) => {
+  const room = rooms.get(req.params.id);
+  if (!room) return bad(res, 404, "unknown room");
+  const body = req.body ?? {};
+  if (body !== null && typeof body !== "object") return bad(res, 400, "body must be a JSON object");
+  const input = typeof body === "object" && !Array.isArray(body) ? body : null;
+  if (!input) return bad(res, 400, "body must be a JSON object");
+  room.game = null;
+  room.lastTapMs = new Map();
+  try {
+    ensureBots(room);
+  } catch {
+    // Bot refill must never break the reset path.
+  }
+  const out = { roomId: room.id, ...publicState(room) };
+  try {
+    emitState(room);
   } catch {
     // Notify must never break the HTTP path.
   }
