@@ -293,10 +293,12 @@ app.use(express.json({ limit: "100kb", strict: true }));
 
 app.get("/api/health", (_req, res) => {
   let seats = 0;
-  try {
-    for (const room of rooms.values()) seats += room.seats.length;
-  } catch {
-    // Best-effort counts: health is the post-attack liveness probe and must stay 200.
+  for (const room of rooms.values()) {
+    try {
+      if (room && Array.isArray(room.seats)) seats += room.seats.length;
+    } catch {
+      // One bad room must never abort the liveness probe.
+    }
   }
   res.json({
     ok: true,
@@ -304,7 +306,6 @@ app.get("/api/health", (_req, res) => {
     seats,
     ticks,
     uptimeMs: Date.now() - startedAt,
-    instance: process.env.HOSTNAME ?? "local",
   });
 });
 
