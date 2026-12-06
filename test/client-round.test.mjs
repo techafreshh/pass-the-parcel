@@ -142,3 +142,13 @@ test("live reveal is reachable via /step and exits 12 ticks later", async (t) =>
   const after = await step(12);
   assert.notEqual(after.state, "revealed", `reveal must exit after 12 ticks: ${JSON.stringify(after)}`);
 });
+
+test("client audio static contract: synth only, no files, mute toggle", () => {
+  const js = readFileSync(new URL("../public/app.js", import.meta.url), "utf8");
+  for (const token of ["AudioContext", "createOscillator", "Mute"]) {
+    assert.ok(js.includes(token), `app.js must contain ${token}`);
+  }
+  for (const token of [".mp3", ".wav", "localStorage"]) {
+    assert.ok(!js.includes(token), `app.js must not contain ${token}`);
+  }
+});
