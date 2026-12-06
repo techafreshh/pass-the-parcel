@@ -11,6 +11,9 @@ const PORT = Number(process.env.PORT || 8888);
 
 const MAX_SEATS = 6;
 const ID_ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789";
+const DEAD_SOCKET_RELEASE_MS = 15000;
+const UNCONNECTED_SEAT_EXPIRY_MS = 60000;
+const SWEEP_INTERVAL_MS = 5000;
 
 function newId(length) {
   const bytes = crypto.randomBytes(length);
@@ -62,6 +65,139 @@ function publicState(room) {
   };
 }
 
+function hasOpenSocketFor(room, pid) {
+  const sockets = room.sockets;
+  if (!sockets) return false;
+  for (const sock of sockets) {
+    if (sock.pid === pid && sock.readyState === 1) return true;
+  }
+  return false;
+}
+
+function emitState(room) {
+  let data;
+  try {
+    data = JSON.stringify({ type: "state", ...publicState(room) });
+  } catch {
+    return;
+  }
+  const sockets = room.sockets;
+  if (!sockets) return;
+  for (const client of sockets) {
+    try {
+      if (client.readyState === 1) client.send(data);
+    } catch {
+      // A dead socket must never throw the notify path.
+    }
+  }
+}
+
+function emitPresence(room) {
+  let data;
+  try {
+    data = JSON.stringify({
+      type: "presence",
+      roomId: room.id,
+      players: room.sockets ? room.sockets.size : 0,
+    });
+  } catch {
+    return;
+  }
+  const sockets = room.sockets;
+  if (!sockets) return;
+  for (const client of sockets) {
+    try {
+      if (client.readyState === 1) client.send(data);
+    } catch {
+      // A dead socket must never throw the notify path.
+    }
+  }
+}
+
+function emitEvent(room, kind, extra) {
+  let data;
+  try {
+    data = JSON.stringify({
+      type: "event",
+      kind,
+      roomId: room.id,
+      ...(extra && typeof extra === "object" ? extra : {}),
+    });
+  } catch {
+    return;
+  }
+  const sockets = room.sockets;
+  if (!sockets) return;
+  for (const client of sockets) {
+    try {
+      if (client.readyState === 1) client.send(data);
+    } catch {
+      // A dead socket must never throw the notify path.
+    }
+  }
+}
+
+// The pure core needs at least 2 players; pad a solo table with bot seats
+// so the public seat list always matches the real ring.
+function padBots(room) {
+  for (let n = 1; room.seats.length < 2; n += 1) {
+    let botId = `bot-${n}`;
+    while (room.seats.some((seat) => seat.id === botId)) botId += "-x";
+    room.seats.push({ id: botId, name: botId, isBot: true, createdAt: Date.now() });
+  }
+}
+
+function startGame(room) {
+  padBots(room);
+  room.game = createRoom({
+    seed: room.seed,
+    players: room.seats.map((seat) => ({ id: seat.id, isBot: seat.isBot })),
+    layers: room.layers,
+  });
+  room.game.start();
+}
+
+// Advances exactly n ticks one tick at a time, collecting crossed transition
+// kinds (pass/stop/reveal/finish) without emitting. Callers broadcast one
+// state snapshot first, then one event per crossed kind, in order.
+function collectStepEvents(room, n) {
+  const kinds = [];
+  for (let i = 0; i < n; i += 1) {
+    let before;
+    try {
+      before = room.game.getState();
+    } catch {
+      break;
+    }
+    if (before.state === "lobby" || before.state === "finished") break;
+    const beforeState = before.state;
+    const beforeHolder = before.holderIndex;
+    try {
+      room.game.advanceTicks(1);
+    } catch {
+      break;
+    }
+    let after;
+    try {
+      after = room.game.getState();
+    } catch {
+      break;
+    }
+    if (after.state === "passing" && beforeState === "passing" && after.holderIndex !== beforeHolder) {
+      kinds.push("pass");
+    } else if (beforeState === "passing" && after.state === "stopped") {
+      kinds.push("stop");
+    } else if (beforeState === "stopped" && after.state === "revealed") {
+      kinds.push("reveal");
+    } else if (after.state === "finished" && beforeState !== "finished") {
+      kinds.push("finish");
+      break;
+    }
+    if (after.state === "finished") break;
+  }
+  return kinds;
+}
+
 function bad(res, status, message) {
   return res.status(status).json({ error: message });
 }
@@ -98,7 +234,16 @@ app.post("/api/rooms", (req, res) => {
   if (!Number.isInteger(layers) || layers < 1) return bad(res, 400, "layers must be an integer >= 1");
   let roomId = newId(6);
   while (rooms.has(roomId)) roomId = newId(6);
-  const room = { id: roomId, seed, layers, seats: [], game: null, createdAt: Date.now() };
+  const room = {
+    id: roomId,
+    seed,
+    layers,
+    seats: [],
+    game: null,
+    createdAt: Date.now(),
+    sockets: new Set(),
+    releaseTimers: new Map(),
+  };
   rooms.set(roomId, room);
   const playerId = `p-${newId(6)}`;
   res.setHeader("Set-Cookie", `pid=${encodeURIComponent(playerId)}; Path=/; Max-Age=31536000; SameSite=Lax`);
@@ -121,13 +266,27 @@ app.post("/api/rooms/:id/join", (req, res) => {
   if (input.name !== undefined && typeof input.name !== "string") {
     return bad(res, 400, "name must be a string");
   }
+  const cookiePid = getPid(req);
+  if (cookiePid) {
+    const existing = room.seats.find((seat) => seat.id === cookiePid);
+    if (existing) {
+      res.setHeader("Set-Cookie", `pid=${encodeURIComponent(existing.id)}; Path=/; Max-Age=31536000; SameSite=Lax`);
+      return res.json({ playerId: existing.id, state: "lobby", ...publicState(room) });
+    }
+  }
   if (room.seats.length >= MAX_SEATS) return bad(res, 409, "room is full");
   let playerId = `p-${newId(6)}`;
-  while (room.seats.some((seat) => seat.id === playerId)) playerId = `p-${newId(6)}`;
+  while (room.seats.some((seat) => seat.id === playerId) || playerId === cookiePid) playerId = `p-${newId(6)}`;
   const name = typeof input.name === "string" && input.name.trim() !== "" ? input.name.trim() : playerId;
-  room.seats.push({ id: playerId, name, isBot: false });
+  room.seats.push({ id: playerId, name, isBot: false, createdAt: Date.now() });
   res.setHeader("Set-Cookie", `pid=${encodeURIComponent(playerId)}; Path=/; Max-Age=31536000; SameSite=Lax`);
-  return res.json({ playerId, state: "lobby", ...publicState(room) });
+  const out = { playerId, state: "lobby", ...publicState(room) };
+  try {
+    emitState(room);
+  } catch {
+    // Notify must never break the HTTP path.
+  }
+  return res.json(out);
 });
 
 app.post("/api/rooms/:id/start", (req, res) => {
@@ -142,25 +301,19 @@ app.post("/api/rooms/:id/start", (req, res) => {
     return bad(res, 400, "layers must be an integer >= 1");
   }
   if (input.layers !== undefined) room.layers = input.layers;
-  // The pure core needs at least 2 players; pad a solo table with bot seats
-  // so the public seat list always matches the real ring.
-  for (let n = 1; room.seats.length < 2; n += 1) {
-    let botId = `bot-${n}`;
-    while (room.seats.some((seat) => seat.id === botId)) botId += "-x";
-    room.seats.push({ id: botId, name: botId, isBot: true });
-  }
   try {
-    room.game = createRoom({
-      seed: room.seed,
-      players: room.seats.map((seat) => ({ id: seat.id, isBot: seat.isBot })),
-      layers: room.layers,
-    });
-    room.game.start();
+    startGame(room);
   } catch (err) {
     room.game = null;
     return bad(res, 400, err instanceof Error ? err.message : "cannot start room");
   }
-  return res.json({ roomId: room.id, ...publicState(room) });
+  const out = { roomId: room.id, ...publicState(room) };
+  try {
+    emitState(room);
+  } catch {
+    // Notify must never break the HTTP path.
+  }
+  return res.json(out);
 });
 
 app.post("/api/rooms/:id/tap", (req, res) => {
@@ -178,8 +331,26 @@ app.post("/api/rooms/:id/tap", (req, res) => {
   if (!room.seats.some((seat) => seat.id === playerId)) {
     return bad(res, 400, "unknown player");
   }
-  room.game.tap(playerId);
-  return res.json({ roomId: room.id, ...publicState(room) });
+  let counted = false;
+  try {
+    counted = room.game.tap(playerId);
+  } catch {
+    counted = false;
+  }
+  const out = { roomId: room.id, ...publicState(room) };
+  if (counted) {
+    try {
+      emitState(room);
+    } catch {
+      // Notify must never break the HTTP path.
+    }
+    try {
+      emitEvent(room, "tap", { playerId });
+    } catch {
+      // Notify must never break the HTTP path.
+    }
+  }
+  return res.json(out);
 });
 
 app.post("/api/rooms/:id/step", (req, res) => {
@@ -194,8 +365,24 @@ app.post("/api/rooms/:id/step", (req, res) => {
     return bad(res, 400, "ticks must be an integer 1..2000");
   }
   if (!room.game) return bad(res, 409, "room has not started");
-  room.game.advanceTicks(ticksToAdvance);
-  return res.json({ roomId: room.id, ...publicState(room) });
+  let kinds = [];
+  try {
+    kinds = collectStepEvents(room, ticksToAdvance);
+  } catch (err) {
+    return bad(res, 400, err instanceof Error ? err.message : "cannot step room");
+  }
+  const out = { roomId: room.id, ...publicState(room) };
+  try {
+    emitState(room);
+  } catch {
+    // Notify must never break the HTTP path.
+  }
+  try {
+    for (const kind of kinds) emitEvent(room, kind);
+  } catch {
+    // Notify must never break the HTTP path.
+  }
+  return res.json(out);
 });
 
 app.use(express.static(publicDir));
@@ -229,9 +416,104 @@ function broadcast(payload) {
   }
 }
 
-wss.on("connection", (socket) => {
-  socket.send(JSON.stringify({ type: "hello", ticks, players: wss.clients.size }));
-  broadcast({ type: "presence", players: wss.clients.size });
+wss.on("connection", (socket, req) => {
+  socket.on("error", () => {
+    // A dead socket must never throw.
+  });
+
+  let roomId = null;
+  try {
+    const url = new URL(req?.url ?? "/ws", "http://localhost");
+    roomId = url.searchParams.get("room");
+  } catch {
+    roomId = null;
+  }
+
+  if (!roomId) {
+    socket.send(JSON.stringify({ type: "hello", ticks, players: wss.clients.size }));
+    broadcast({ type: "presence", players: wss.clients.size });
+
+    socket.on("message", (raw) => {
+      let msg;
+      try {
+        msg = JSON.parse(raw.toString());
+      } catch {
+        return;
+      }
+      if (msg.type === "ping") {
+        socket.send(JSON.stringify({ type: "pong", ticks, at: Date.now() }));
+      }
+    });
+
+    socket.on("close", () => {
+      broadcast({ type: "presence", players: wss.clients.size });
+    });
+    return;
+  }
+
+  const room = rooms.get(roomId);
+  if (!room) {
+    try {
+      socket.send(JSON.stringify({ type: "error", error: "unknown room" }));
+    } catch {
+      // Ignore send failures on a socket that is already gone.
+    }
+    try {
+      socket.close();
+    } catch {
+      // Ignore close failures.
+    }
+    return;
+  }
+  if (!room.sockets) room.sockets = new Set();
+  if (!room.releaseTimers) room.releaseTimers = new Map();
+
+  let cookiePid = null;
+  try {
+    cookiePid = getPid(req);
+  } catch {
+    cookiePid = null;
+  }
+
+  // Adopt-or-reattach: a cookie pid that already holds a seat re-attaches to
+  // it; a cookie pid with no seat adopts it verbatim while the room has room.
+  // Sockets with no cookie (or a full room) are spectators: they receive
+  // state and presence but hold no seat, because only HTTP can Set-Cookie.
+  let seatId = null;
+  if (cookiePid) {
+    const existing = room.seats.find((seat) => seat.id === cookiePid);
+    if (existing) {
+      seatId = existing.id;
+      const pending = room.releaseTimers.get(seatId);
+      if (pending) {
+        try {
+          clearTimeout(pending);
+        } catch {
+          // Ignore timer failures.
+        }
+        room.releaseTimers.delete(seatId);
+      }
+      if (!existing.connectedAt) existing.connectedAt = Date.now();
+    } else if (room.seats.length < MAX_SEATS) {
+      const now = Date.now();
+      room.seats.push({ id: cookiePid, name: cookiePid, isBot: false, createdAt: now, connectedAt: now });
+      seatId = cookiePid;
+    } else {
+      seatId = null;
+    }
+  }
+
+  socket.roomId = roomId;
+  socket.pid = seatId;
+  room.sockets.add(socket);
+
+  try {
+    socket.send(JSON.stringify({ type: "hello", roomId: room.id, ticks, players: room.sockets.size }));
+  } catch {
+    // Ignore send failures on a socket that is already gone.
+  }
+  emitState(room);
+  emitPresence(room);
 
   socket.on("message", (raw) => {
     let msg;
@@ -240,13 +522,81 @@ wss.on("connection", (socket) => {
     } catch {
       return;
     }
+    if (!msg || typeof msg.type !== "string") return;
     if (msg.type === "ping") {
-      socket.send(JSON.stringify({ type: "pong", ticks, at: Date.now() }));
+      try {
+        socket.send(JSON.stringify({ type: "pong", ticks, at: Date.now() }));
+      } catch {
+        // Ignore send failures.
+      }
+      return;
+    }
+    if (msg.type === "tap") {
+      const tapPid = socket.pid;
+      if (!tapPid) return;
+      if (!room.game) return;
+      let counted = false;
+      try {
+        counted = room.game.tap(tapPid);
+      } catch {
+        return;
+      }
+      if (counted) {
+        emitState(room);
+        emitEvent(room, "tap", { playerId: tapPid });
+      }
+      return;
+    }
+    if (msg.type === "start") {
+      try {
+        if (!room.game) startGame(room);
+        emitState(room);
+      } catch {
+        // Duplicate starts and start failures never crash the socket.
+      }
+      return;
     }
   });
 
   socket.on("close", () => {
-    broadcast({ type: "presence", players: wss.clients.size });
+    try {
+      room.sockets.delete(socket);
+    } catch {
+      // Ignore bookkeeping failures on close.
+    }
+    try {
+      emitPresence(room);
+    } catch {
+      // Notify must never throw on close.
+    }
+    const held = socket.pid;
+    if (!held) return;
+    const seat = room.seats.find((s) => s.id === held);
+    if (!seat || seat.isBot) return;
+    if (hasOpenSocketFor(room, held)) return;
+    const pending = room.releaseTimers.get(held);
+    if (pending) {
+      try {
+        clearTimeout(pending);
+      } catch {
+        // Ignore timer failures.
+      }
+    }
+    const timer = setTimeout(() => {
+      room.releaseTimers.delete(held);
+      try {
+        if (hasOpenSocketFor(room, held)) return;
+        const index = room.seats.findIndex((s) => s.id === held);
+        if (index !== -1) {
+          room.seats.splice(index, 1);
+          emitState(room);
+        }
+      } catch {
+        // A bad room must never throw the release path.
+      }
+    }, DEAD_SOCKET_RELEASE_MS);
+    timer.unref?.();
+    room.releaseTimers.set(held, timer);
   });
 });
 
@@ -255,12 +605,58 @@ setInterval(() => {
   for (const room of rooms.values()) {
     try {
       if (!room.game) continue;
-      if (room.game.getState().state === "lobby") continue;
-      if (room.game.getState().state === "finished") continue;
+      const before = room.game.getState();
+      if (before.state === "lobby" || before.state === "finished") continue;
+      const beforeState = before.state;
+      const beforeHolder = before.holderIndex;
       room.game.advanceTicks(1);
+      const after = room.game.getState();
+      const isLive = after.state === "passing" || after.state === "stopped" || after.state === "revealed";
+      const justFinished = after.state === "finished" && beforeState !== "finished";
+      if (isLive || justFinished) emitState(room);
+      if (after.state === "passing" && beforeState === "passing" && after.holderIndex !== beforeHolder) {
+        emitEvent(room, "pass");
+      } else if (beforeState === "passing" && after.state === "stopped") {
+        emitEvent(room, "stop");
+      } else if (beforeState === "stopped" && after.state === "revealed") {
+        emitEvent(room, "reveal");
+      } else if (after.state === "finished" && beforeState !== "finished") {
+        emitEvent(room, "finish");
+      }
     } catch {
       // One bad room must never throw the authoritative loop.
     }
   }
   broadcast({ type: "tick", ticks });
 }, TICK_MS).unref?.();
+
+// Unconnected seats older than 60s never connected and holding no open socket
+// are dropped. Bots never expire; seats that once connected are owned by the
+// 15s dead-socket release instead. Never release while a socket is open.
+setInterval(() => {
+  const now = Date.now();
+  for (const room of rooms.values()) {
+    try {
+      if (!room.sockets) room.sockets = new Set();
+      let removed = false;
+      for (const seat of [...room.seats]) {
+        if (seat.isBot) continue;
+        if (seat.connectedAt) continue;
+        if (!seat.createdAt) continue;
+        if (now - seat.createdAt <= UNCONNECTED_SEAT_EXPIRY_MS) continue;
+        if (hasOpenSocketFor(room, seat.id)) continue;
+        const index = room.seats.findIndex((s) => s.id === seat.id);
+        if (index !== -1) {
+          room.seats.splice(index, 1);
+          removed = true;
+        }
+      }
+      if (removed) {
+        emitState(room);
+        emitPresence(room);
+      }
+    } catch {
+      // One bad room must never throw the sweeper.
+    }
+  }
+}, SWEEP_INTERVAL_MS).unref?.();
