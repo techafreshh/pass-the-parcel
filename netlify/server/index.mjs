@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import express from "express";
 import { WebSocketServer } from "ws";
 import { createRoom, TICK_MS } from "./game.mjs";
+import { ensureBots, ringPlayers, publicPlayers, botIdsFromGame } from "./bots.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const publicDir = path.resolve(here, "../../public");
@@ -36,22 +37,61 @@ function getPid(req) {
   return null;
 }
 
-function seatList(room) {
-  return room.seats.map((seat) => ({ id: seat.id, name: seat.name, isBot: seat.isBot }));
+function humanSeats(room) {
+  return (room.seats ?? []).map((seat) => ({
+    id: seat.id,
+    name: seat.name,
+    pid: seat.id,
+    bot: false,
+    isBot: false,
+  }));
+}
+
+// Maps a frozen game ring back to public entries: humans resolve to their
+// seat name plus `pid`, bots resolve to their cousin name with no `pid` key.
+function gamePlayers(room, snap) {
+  return snap.players.map((p) => {
+    if (p.isBot) {
+      const bot = (room.bots ?? []).find((b) => b.id === p.id);
+      return { id: p.id, name: bot ? bot.name : p.id, bot: true, isBot: true };
+    }
+    const seat = (room.seats ?? []).find((s) => s.id === p.id);
+    return { id: p.id, name: seat ? seat.name : p.id, pid: p.id, bot: false, isBot: false };
+  });
 }
 
 // Flat public shape: `state` is always a string so probes can read it back.
+// `seats` is humans only; `players` is the full ring (frozen once started).
 function publicState(room) {
+  const seats = humanSeats(room);
+  let players;
+  let snap = null;
+  if (!room.game) {
+    players = publicPlayers(room);
+  } else {
+    try {
+      snap = room.game.getState();
+    } catch {
+      snap = null;
+    }
+    players = snap ? gamePlayers(room, snap) : publicPlayers(room);
+  }
   const base = {
     roomId: room.id,
-    layers: room.layers,
-    players: seatList(room),
-    seats: seatList(room),
+    layers: snap ? snap.layers : room.layers,
+    players,
+    seats,
   };
   if (!room.game) {
     return { ...base, state: "lobby", ticks: 0, holder: null, winner: null };
   }
-  const snap = room.game.getState();
+  if (!snap) {
+    try {
+      snap = room.game.getState();
+    } catch {
+      return { ...base, state: "lobby", ticks: 0, holder: null, winner: null };
+    }
+  }
   return {
     ...base,
     state: snap.state,
@@ -137,21 +177,11 @@ function emitEvent(room, kind, extra) {
   }
 }
 
-// The pure core needs at least 2 players; pad a solo table with bot seats
-// so the public seat list always matches the real ring.
-function padBots(room) {
-  for (let n = 1; room.seats.length < 2; n += 1) {
-    let botId = `bot-${n}`;
-    while (room.seats.some((seat) => seat.id === botId)) botId += "-x";
-    room.seats.push({ id: botId, name: botId, isBot: true, createdAt: Date.now() });
-  }
-}
-
 function startGame(room) {
-  padBots(room);
+  ensureBots(room);
   room.game = createRoom({
     seed: room.seed,
-    players: room.seats.map((seat) => ({ id: seat.id, isBot: seat.isBot })),
+    players: ringPlayers(room),
     layers: room.layers,
   });
   room.game.start();
@@ -182,6 +212,28 @@ function collectStepEvents(room, n) {
       after = room.game.getState();
     } catch {
       break;
+    }
+    // Silent bot tempo: one rotating cousin taps every 4th tick while
+    // passing. The core 2-tick cooldown already rate-limits; no event out.
+    if (after.state === "passing" && after.ticks % 4 === 0) {
+      try {
+        const bots = botIdsFromGame(after.players);
+        if (bots.length > 0) {
+          const pick = bots[Math.floor(after.ticks / 4) % bots.length];
+          try {
+            room.game.tap(pick);
+          } catch {
+            // A rejected auto-tap never breaks the step.
+          }
+          try {
+            after = room.game.getState();
+          } catch {
+            // Keep the pre-tap snapshot on read failure.
+          }
+        }
+      } catch {
+        // Auto-taps never break the step.
+      }
     }
     if (after.state === "passing" && beforeState === "passing" && after.holderIndex !== beforeHolder) {
       kinds.push("pass");
@@ -239,6 +291,7 @@ app.post("/api/rooms", (req, res) => {
     seed,
     layers,
     seats: [],
+    bots: [],
     game: null,
     createdAt: Date.now(),
     sockets: new Set(),
@@ -246,6 +299,12 @@ app.post("/api/rooms", (req, res) => {
   };
   rooms.set(roomId, room);
   const playerId = `p-${newId(6)}`;
+  room.seats.push({ id: playerId, name: playerId, isBot: false, createdAt: Date.now() });
+  try {
+    ensureBots(room);
+  } catch {
+    // Bot fill must never break room creation.
+  }
   res.setHeader("Set-Cookie", `pid=${encodeURIComponent(playerId)}; Path=/; Max-Age=31536000; SameSite=Lax`);
   return res.status(201).json({ roomId, playerId, state: "lobby", ...publicState(room) });
 });
@@ -279,6 +338,11 @@ app.post("/api/rooms/:id/join", (req, res) => {
   while (room.seats.some((seat) => seat.id === playerId) || playerId === cookiePid) playerId = `p-${newId(6)}`;
   const name = typeof input.name === "string" && input.name.trim() !== "" ? input.name.trim() : playerId;
   room.seats.push({ id: playerId, name, isBot: false, createdAt: Date.now() });
+  try {
+    if (!room.game) ensureBots(room);
+  } catch {
+    // Bot refill must never break the join.
+  }
   res.setHeader("Set-Cookie", `pid=${encodeURIComponent(playerId)}; Path=/; Max-Age=31536000; SameSite=Lax`);
   const out = { playerId, state: "lobby", ...publicState(room) };
   try {
@@ -328,7 +392,17 @@ app.post("/api/rooms/:id/tap", (req, res) => {
   if (!input) return bad(res, 400, "body must be a JSON object");
   const playerId = typeof input.playerId === "string" ? input.playerId : getPid(req);
   if (!playerId) return bad(res, 400, "playerId is required");
-  if (!room.seats.some((seat) => seat.id === playerId)) {
+  let known = false;
+  try {
+    if (room.game) {
+      known = room.game.getState().players.some((p) => p.id === playerId);
+    } else {
+      known = ringPlayers(room).some((p) => p.id === playerId);
+    }
+  } catch {
+    known = false;
+  }
+  if (!known) {
     return bad(res, 400, "unknown player");
   }
   let counted = false;
@@ -477,6 +551,8 @@ wss.on("connection", (socket, req) => {
 
   // Adopt-or-reattach: a cookie pid that already holds a seat re-attaches to
   // it; a cookie pid with no seat adopts it verbatim while the room has room.
+  // A cookie matching a bot id is never adopted (bots hold no seats), so the
+  // socket stays a spectator with no duplicate ring id.
   // Sockets with no cookie (or a full room) are spectators: they receive
   // state and presence but hold no seat, because only HTTP can Set-Cookie.
   let seatId = null;
@@ -494,10 +570,15 @@ wss.on("connection", (socket, req) => {
         room.releaseTimers.delete(seatId);
       }
       if (!existing.connectedAt) existing.connectedAt = Date.now();
-    } else if (room.seats.length < MAX_SEATS) {
+    } else if (room.seats.length < MAX_SEATS && !(room.bots ?? []).some((bot) => bot.id === cookiePid)) {
       const now = Date.now();
       room.seats.push({ id: cookiePid, name: cookiePid, isBot: false, createdAt: now, connectedAt: now });
       seatId = cookiePid;
+      try {
+        if (!room.game) ensureBots(room);
+      } catch {
+        // Bot refill must never break the socket path.
+      }
     } else {
       seatId = null;
     }
@@ -589,6 +670,11 @@ wss.on("connection", (socket, req) => {
         const index = room.seats.findIndex((s) => s.id === held);
         if (index !== -1) {
           room.seats.splice(index, 1);
+          try {
+            if (!room.game) ensureBots(room);
+          } catch {
+            // Bot refill must never break the release path.
+          }
           emitState(room);
         }
       } catch {
@@ -610,7 +696,27 @@ setInterval(() => {
       const beforeState = before.state;
       const beforeHolder = before.holderIndex;
       room.game.advanceTicks(1);
-      const after = room.game.getState();
+      let after = room.game.getState();
+      if (after.state === "passing" && after.ticks % 4 === 0) {
+        try {
+          const bots = botIdsFromGame(after.players);
+          if (bots.length > 0) {
+            const pick = bots[Math.floor(after.ticks / 4) % bots.length];
+            try {
+              room.game.tap(pick);
+            } catch {
+              // A rejected auto-tap never breaks the live loop.
+            }
+            try {
+              after = room.game.getState();
+            } catch {
+              // Keep the pre-tap snapshot on read failure.
+            }
+          }
+        } catch {
+          // Auto-taps never break the live loop.
+        }
+      }
       const isLive = after.state === "passing" || after.state === "stopped" || after.state === "revealed";
       const justFinished = after.state === "finished" && beforeState !== "finished";
       if (isLive || justFinished) emitState(room);
@@ -652,6 +758,11 @@ setInterval(() => {
         }
       }
       if (removed) {
+        try {
+          if (!room.game) ensureBots(room);
+        } catch {
+          // Bot refill must never break the sweeper.
+        }
         emitState(room);
         emitPresence(room);
       }
