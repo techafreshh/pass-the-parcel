@@ -21,8 +21,17 @@
         <span class="num" id="presence" aria-live="polite">connecting…</span>
       </div>
 
-      <ul id="ring" aria-label="Players in this room"></ul>
+      <div id="stage">
+        <ul id="ring" aria-label="Players in this room"></ul>
+        <div class="parcel" data-holder="" aria-label="Parcel"></div>
+        <div class="reveal-card" hidden>
+          <div class="reveal-name"></div>
+          <div class="reveal-layers"></div>
+        </div>
+      </div>
 
+      <button id="start-btn" type="button">Start</button>
+      <button id="tap-btn" type="button">Tap</button>
       <button id="copy-link" type="button">Copy invite link</button>
       <p class="share-hint">open this in a second tab and play against yourself</p>
       <p class="status" id="status" aria-live="polite">connecting…</p>
