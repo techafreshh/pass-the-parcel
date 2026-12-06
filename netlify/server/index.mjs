@@ -551,6 +551,8 @@ wss.on("connection", (socket, req) => {
 
   // Adopt-or-reattach: a cookie pid that already holds a seat re-attaches to
   // it; a cookie pid with no seat adopts it verbatim while the room has room.
+  // A cookie matching a bot id is never adopted (bots hold no seats), so the
+  // socket stays a spectator with no duplicate ring id.
   // Sockets with no cookie (or a full room) are spectators: they receive
   // state and presence but hold no seat, because only HTTP can Set-Cookie.
   let seatId = null;
@@ -568,7 +570,7 @@ wss.on("connection", (socket, req) => {
         room.releaseTimers.delete(seatId);
       }
       if (!existing.connectedAt) existing.connectedAt = Date.now();
-    } else if (room.seats.length < MAX_SEATS) {
+    } else if (room.seats.length < MAX_SEATS && !(room.bots ?? []).some((bot) => bot.id === cookiePid)) {
       const now = Date.now();
       room.seats.push({ id: cookiePid, name: cookiePid, isBot: false, createdAt: now, connectedAt: now });
       seatId = cookiePid;
