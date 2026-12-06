@@ -13,6 +13,16 @@
   var revealTimer = null;
   var lastRoundState = "lobby";
 
+  // Round audio: Web Audio synth only, no files, no libraries. The context is
+  // created lazily on the Start-button gesture (autoplay policy); a short loop
+  // plays while passing and each cue is a self-ending oscillator.
+  var audioCtx = null;
+  var masterGain = null;
+  var melodyTimer = null;
+  var melodyStep = 0;
+  var audioMuted = false;
+  var MELODY = [523.25, 587.33, 659.25, 783.99, 880.0];
+
   function $(id) {
     return document.getElementById(id);
   }
@@ -201,6 +211,178 @@
     void on;
   }
 
+  // Lazily creates (or resumes) the shared AudioContext. Null when Web Audio
+  // is unavailable; resume rejections are swallowed so audio can never break
+  // the round controls.
+  function ensureAudio() {
+    try {
+      if (audioCtx) {
+        try {
+          var again = audioCtx.resume();
+          if (again && typeof again.catch === "function") {
+            again.catch(function () {});
+          }
+        } catch {
+          // Resume is best-effort; a suspended context simply stays quiet.
+        }
+        return audioCtx;
+      }
+      var AC = window.AudioContext || window.webkitAudioContext;
+      if (typeof AC !== "function") return null;
+      audioCtx = new AC();
+      try {
+        var first = audioCtx.resume();
+        if (first && typeof first.catch === "function") {
+          first.catch(function () {});
+        }
+      } catch {
+        // Resume is best-effort only.
+      }
+      try {
+        masterGain = audioCtx.createGain();
+        masterGain.gain.value = audioMuted ? 0 : 1;
+        masterGain.connect(audioCtx.destination);
+      } catch {
+        masterGain = null;
+      }
+      return audioCtx;
+    } catch {
+      return null;
+    }
+  }
+
+  // One short enveloped oscillator; muted or missing context means silence.
+  function tone(freq, dur, type, delay) {
+    try {
+      if (audioMuted) return;
+      if (!audioCtx) return;
+      var t0 = audioCtx.currentTime + (typeof delay === "number" ? delay : 0);
+      var osc = audioCtx.createOscillator();
+      var gain = audioCtx.createGain();
+      osc.type = type || "sine";
+      osc.frequency.value = freq;
+      gain.gain.setValueAtTime(0.0001, t0);
+      gain.gain.exponentialRampToValueAtTime(0.4, t0 + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+      if (masterGain) {
+        osc.connect(gain);
+        gain.connect(masterGain);
+      } else {
+        osc.connect(gain);
+        gain.connect(audioCtx.destination);
+      }
+      try {
+        osc.start(t0);
+      } catch {
+        try {
+          osc.start();
+        } catch {
+          // Oscillator start is best-effort only.
+        }
+      }
+      try {
+        osc.stop(t0 + dur + 0.05);
+      } catch {
+        // Oscillator stop is best-effort only.
+      }
+    } catch {
+      // Audio must never break the game path.
+    }
+  }
+
+  function melodyTick() {
+    try {
+      if (audioMuted) return;
+      if (!audioCtx) return;
+      tone(MELODY[melodyStep % MELODY.length], 0.18, "triangle", 0);
+      melodyStep += 1;
+    } catch {
+      // Audio must never break the game path.
+    }
+  }
+
+  // Loops the passing melody; safe to call when already looping.
+  function startMelody() {
+    try {
+      if (melodyTimer) return;
+      if (!audioCtx) return;
+      try {
+        if (masterGain) masterGain.gain.value = audioMuted ? 0 : 1;
+      } catch {
+        // Gain restore is best-effort only.
+      }
+      melodyStep = 0;
+      melodyTimer = setInterval(melodyTick, 200);
+    } catch {
+      // Audio must never break the game path.
+    }
+  }
+
+  // Halts the loop synchronously; short notes decay on their own so the
+  // scheduler falls silent well within 500ms. Gain is left alone so the
+  // stop/reveal one-shots fired right after stay audible.
+  function stopMelody() {
+    try {
+      if (melodyTimer) {
+        clearInterval(melodyTimer);
+        melodyTimer = null;
+      }
+    } catch {
+      melodyTimer = null;
+    }
+  }
+
+  function playHop() {
+    tone(880, 0.09, "square", 0);
+  }
+
+  function playStop() {
+    tone(220, 0.6, "sawtooth", 0);
+    tone(277.18, 0.6, "sawtooth", 0);
+    tone(329.63, 0.6, "sawtooth", 0);
+  }
+
+  function playShimmer() {
+    tone(1318.5, 0.25, "sine", 0);
+    tone(1567.98, 0.25, "sine", 0.09);
+    tone(2093.0, 0.35, "sine", 0.18);
+  }
+
+  // Maps authoritative snapshots to audio so a missed event can never leave
+  // music running; finish and lobby always silence the loop.
+  function routeStateAudio(state) {
+    try {
+      if (state === "passing") {
+        if (audioCtx && !melodyTimer) startMelody();
+      } else if (state === "stopped") {
+        stopMelody();
+        playStop();
+      } else if (state === "revealed") {
+        stopMelody();
+        playShimmer();
+      } else {
+        stopMelody();
+      }
+    } catch {
+      // Audio must never break the state path.
+    }
+  }
+
+  // One-shot cues per event kind; the state snapshot stays the authoritative
+  // silencer so the scheduler halts within 500ms of either signal.
+  function routeEventAudio(kind) {
+    try {
+      if (kind === "pass") playHop();
+      else if (kind === "stop") {
+        stopMelody();
+        playStop();
+      } else if (kind === "reveal") playShimmer();
+      else if (kind === "finish") stopMelody();
+    } catch {
+      // Audio must never break the event path.
+    }
+  }
+
   function connectRoom(id) {
     var proto = window.location.protocol === "https:" ? "wss" : "ws";
     // The pid cookie travels with the handshake automatically.
@@ -261,6 +443,11 @@
         } catch {
           // Button gating must never break the state path.
         }
+        try {
+          routeStateAudio(msg.state);
+        } catch {
+          // Audio must never break the state path.
+        }
         renderPresence();
       } else if (msg.type === "presence") {
         if (typeof msg.players === "number") {
@@ -269,6 +456,11 @@
         }
       } else if (msg.type === "event") {
         // Game events (pass/stop/reveal/finish) are rendered via state snapshots.
+        try {
+          routeEventAudio(msg.kind);
+        } catch {
+          // Audio must never break the event path.
+        }
       } else if (msg.type === "error") {
         fallBackToFreshRoom();
       }
@@ -341,6 +533,40 @@
     }
   }
 
+  // In-memory mute toggle (no persistence); gates every oscillator so no
+  // sound starts while muted. Created here so index.html stays untouched.
+  function wireMuteButton() {
+    try {
+      if ($("mute-btn")) return;
+      var tapBtn = $("tap-btn");
+      var btn = document.createElement("button");
+      btn.id = "mute-btn";
+      btn.type = "button";
+      btn.textContent = "Mute";
+      btn.addEventListener("click", function () {
+        try {
+          audioMuted = !audioMuted;
+          try {
+            if (masterGain) masterGain.gain.value = audioMuted ? 0 : 1;
+          } catch {
+            // Gain flip is best-effort only.
+          }
+          btn.textContent = audioMuted ? "Unmute" : "Mute";
+        } catch {
+          // The mute toggle must never throw.
+        }
+      });
+      try {
+        if (tapBtn && tapBtn.parentNode) tapBtn.parentNode.insertBefore(btn, tapBtn.nextSibling);
+        else if (document.body) document.body.appendChild(btn);
+      } catch {
+        // Placement is best-effort only.
+      }
+    } catch {
+      // Mute wiring must never break boot.
+    }
+  }
+
   function wireCopyLink() {
     var btn = $("copy-link");
     if (!btn) return;
@@ -392,6 +618,12 @@
     var startBtn = $("start-btn");
     if (startBtn) {
       startBtn.addEventListener("click", function () {
+        try {
+          ensureAudio();
+          startMelody();
+        } catch {
+          // Audio must never break the start path.
+        }
         if (!roomId) {
           setStatus("no room", false);
           return;
@@ -461,5 +693,6 @@
 
   wireCopyLink();
   wireRoundControls();
+  wireMuteButton();
   boot();
 })();
