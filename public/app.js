@@ -9,7 +9,8 @@
   var retry = 0;
   var stateCount = null;
   var presenceCount = null;
-  var retriedGoneRoom = false;
+  var partyEndedShown = false;
+  var livenessTimer = null;
   var revealTimer = null;
   var lastRoundState = "lobby";
 
@@ -416,6 +417,126 @@
     }
   }
 
+  // Reconnect with exponential backoff: a dropped socket surfaces
+  // reconnecting status and retries on a growing delay, re-attaching the
+  // same pid seat via the cookie handshake. Never shows a failure screen here.
+  function scheduleReconnectWithBackoff() {
+    // reconnect with exponential backoff
+    setTimeout(function () {
+      connectRoom(roomId);
+    }, 400 * 2 ** retry);
+  }
+
+  // Liveness poll: GET /api/rooms/:id with the pid cookie attached
+  // (credentials: "same-origin"). Only an explicit 404 means the room is
+  // gone; network failures and non-404s stay in reconnecting and retry.
+  async function checkRoomAlive() {
+    if (!roomId) return true;
+    var res;
+    try {
+      res = await fetch("/api/rooms/" + encodeURIComponent(roomId), {
+        method: "GET",
+        credentials: "same-origin",
+      });
+    } catch {
+      return true;
+    }
+    if (res.status === 404) {
+      showPartyEnded();
+      return false;
+    }
+    return true;
+  }
+
+  function startLivenessPoll() {
+    try {
+      if (livenessTimer) clearInterval(livenessTimer);
+    } catch {
+      // Clearing the previous poll is best-effort only.
+    }
+    livenessTimer = setInterval(checkRoomAlive, 3000);
+  }
+
+  // Stale-room overlay: a dead room explains itself with party ended text
+  // plus a New room button that POSTs /api/rooms and re-joins. Built
+  // dynamically so index.html stays untouched.
+  function showPartyEnded() {
+    if (partyEndedShown) return;
+    partyEndedShown = true;
+    try {
+      if (livenessTimer) {
+        clearInterval(livenessTimer);
+        livenessTimer = null;
+      }
+    } catch {
+      // Clearing the poll is best-effort only.
+    }
+    try {
+      if (socket) {
+        try {
+          socket.onclose = null;
+          socket.close();
+        } catch {
+          // Ignore close failures while showing the overlay.
+        }
+      }
+    } catch {
+      // Socket teardown must never break the overlay.
+    }
+    setStatus("party ended", false);
+    try {
+      var existing = document.getElementById("party-ended");
+      if (existing) {
+        existing.hidden = false;
+        return;
+      }
+      var overlay = document.createElement("div");
+      overlay.id = "party-ended";
+      var msg = document.createElement("p");
+      msg.textContent = "party ended";
+      overlay.appendChild(msg);
+      var btn = document.createElement("button");
+      btn.type = "button";
+      btn.textContent = "New room";
+      btn.addEventListener("click", function () {
+        // POST /api/rooms with credentials, then replaceState to the fresh
+        // room and join to re-attach the pid seat before reconnecting.
+        createRoom()
+          .then(function (made) {
+            roomId = made.roomId;
+            stateCount = Array.isArray(made.players) ? made.players.length : null;
+            window.history.replaceState(null, "", "/?room=" + encodeURIComponent(roomId));
+            return joinRoom(roomId);
+          })
+          .then(function (joined) {
+            if (joined) {
+              myId = joined.playerId;
+              if (Array.isArray(joined.players)) {
+                stateCount = joined.players.length;
+                renderRing(joined.players);
+              }
+            }
+            renderPresence();
+            var code = document.getElementById("room-code");
+            if (code && roomId) code.textContent = roomId;
+            overlay.hidden = true;
+            retry = 0;
+            partyEndedShown = false;
+            startLivenessPoll();
+            connectRoom(roomId);
+          })
+          .catch(function () {
+            // Stay on party ended; the button stays usable.
+            setStatus("party ended", false);
+          });
+      });
+      overlay.appendChild(btn);
+      if (document.body) document.body.appendChild(overlay);
+    } catch {
+      // The overlay must never throw the stale-room path.
+    }
+  }
+
   function connectRoom(id) {
     var proto = window.location.protocol === "https:" ? "wss" : "ws";
     // The pid cookie travels with the handshake automatically.
@@ -429,9 +550,20 @@
     socket.onclose = function () {
       setStatus("reconnecting…", false);
       retry = Math.min(retry + 1, 6);
-      setTimeout(function () {
-        connectRoom(roomId);
-      }, 400 * 2 ** retry);
+      // Immediate liveness check on every close: only 404 aborts backoff.
+      try {
+        checkRoomAlive().then(
+          function (alive) {
+            if (alive === false) return;
+            scheduleReconnectWithBackoff();
+          },
+          function () {
+            scheduleReconnectWithBackoff();
+          }
+        );
+      } catch {
+        scheduleReconnectWithBackoff();
+      }
     };
 
     socket.onerror = function () {
@@ -500,41 +632,10 @@
           // Audio must never break the event path.
         }
       } else if (msg.type === "error") {
-        fallBackToFreshRoom();
+        setStatus("reconnecting…", false);
+        checkRoomAlive();
       }
     };
-  }
-
-  async function fallBackToFreshRoom() {
-    if (retriedGoneRoom) return;
-    retriedGoneRoom = true;
-    try {
-      if (socket) {
-        try {
-          socket.onclose = null;
-          socket.close();
-        } catch {
-          // Ignore close failures during fallback.
-        }
-      }
-      var made = await createRoom();
-      roomId = made.roomId;
-      stateCount = Array.isArray(made.players) ? made.players.length : null;
-      window.history.replaceState(null, "", "/?room=" + encodeURIComponent(roomId));
-      var joined = await joinRoom(roomId);
-      if (joined) {
-        myId = joined.playerId;
-        if (Array.isArray(joined.players)) {
-          stateCount = joined.players.length;
-          renderRing(joined.players);
-        }
-      }
-      renderPresence();
-      retry = 0;
-      connectRoom(roomId);
-    } catch {
-      setStatus("could not load room", false);
-    }
   }
 
   async function boot() {
@@ -556,7 +657,7 @@
 
       var joined = await joinRoom(roomId);
       if (!joined) {
-        await fallBackToFreshRoom();
+        showPartyEnded();
         return;
       }
       myId = joined.playerId;
@@ -566,6 +667,7 @@
       }
       renderPresence();
       connectRoom(roomId);
+      startLivenessPoll();
     } catch {
       setStatus("could not load room", false);
     }
