@@ -3,7 +3,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import express from "express";
 import { WebSocketServer } from "ws";
-import { createRoom } from "./game.mjs";
+import { createRoom, TICK_MS } from "./game.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const publicDir = path.resolve(here, "../../public");
@@ -252,5 +252,15 @@ wss.on("connection", (socket) => {
 
 setInterval(() => {
   ticks += 1;
+  for (const room of rooms.values()) {
+    try {
+      if (!room.game) continue;
+      if (room.game.getState().state === "lobby") continue;
+      if (room.game.getState().state === "finished") continue;
+      room.game.advanceTicks(1);
+    } catch {
+      // One bad room must never throw the authoritative loop.
+    }
+  }
   broadcast({ type: "tick", ticks });
-}, 1000).unref?.();
+}, TICK_MS).unref?.();
