@@ -33,7 +33,15 @@ function getPid(req) {
   for (const part of header.split(";")) {
     const index = part.indexOf("=");
     if (index === -1) continue;
-    if (part.slice(0, index).trim() === "pid") return decodeURIComponent(part.slice(index + 1).trim());
+    if (part.slice(0, index).trim() === "pid") {
+      const raw = part.slice(index + 1).trim();
+      try {
+        return decodeURIComponent(raw);
+      } catch {
+        // Malicious encodings (e.g. pid=%E0%A4%A) must never throw.
+        return raw || null;
+      }
+    }
   }
   return null;
 }
@@ -279,12 +287,17 @@ const app = express();
 const startedAt = Date.now();
 let ticks = 0;
 
-// JSON bodies only. Parser failures are mapped to typed 400s below, never 500s.
-app.use(express.json({ limit: "2mb", strict: true }));
+// JSON bodies only, capped well above legitimate (<1KB) payloads so adversarial
+// multi-MB bodies are rejected. Parser failures map to typed 400s/413 below, never 500s.
+app.use(express.json({ limit: "100kb", strict: true }));
 
 app.get("/api/health", (_req, res) => {
   let seats = 0;
-  for (const room of rooms.values()) seats += room.seats.length;
+  try {
+    for (const room of rooms.values()) seats += room.seats.length;
+  } catch {
+    // Best-effort counts: health is the post-attack liveness probe and must stay 200.
+  }
   res.json({
     ok: true,
     rooms: rooms.size,
@@ -405,7 +418,13 @@ app.post("/api/rooms/:id/start", (req, res) => {
 app.post("/api/rooms/:id/tap", (req, res) => {
   const room = rooms.get(req.params.id);
   if (!room) return bad(res, 404, "unknown room");
-  if (!room.game || room.game.getState().state !== "passing") {
+  let passing = false;
+  try {
+    passing = !!room.game && room.game.getState().state === "passing";
+  } catch {
+    passing = false;
+  }
+  if (!passing) {
     return bad(res, 409, "room is not passing");
   }
   const body = req.body ?? {};
@@ -508,13 +527,14 @@ app.use((req, res) => {
   res.status(404).json({ error: `not found: ${req.method} ${req.path}` });
 });
 
-// Body-parser failures (malformed JSON, oversized bodies) are 400s, never 500s.
+// Body-parser failures (malformed JSON, oversized bodies) are typed JSON, never 500s.
 app.use((err, _req, res, _next) => {
+  if (res.headersSent) return _next(err);
   if (err && (err.type === "entity.parse.failed" || err.status === 400)) {
     return bad(res, 400, "malformed JSON body");
   }
-  if (err && err.type === "entity.too.large") {
-    return bad(res, 400, "body too large");
+  if (err && (err.type === "entity.too.large" || err.status === 413)) {
+    return bad(res, 413, "body too large");
   }
   return bad(res, 400, "bad request");
 });
@@ -526,9 +546,18 @@ const server = app.listen(PORT, () => {
 const wss = new WebSocketServer({ server, path: "/ws" });
 
 function broadcast(payload) {
-  const data = JSON.stringify(payload);
+  let data;
+  try {
+    data = JSON.stringify(payload);
+  } catch {
+    return;
+  }
   for (const client of wss.clients) {
-    if (client.readyState === 1) client.send(data);
+    try {
+      if (client.readyState === 1) client.send(data);
+    } catch {
+      // A dead socket must never throw the tick loop.
+    }
   }
 }
 
