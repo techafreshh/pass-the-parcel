@@ -2,7 +2,7 @@
   "use strict";
 
   // Client shell flow: ?room= -> POST /api/rooms -> POST /api/rooms/:id/join
-  // -> /ws?room= -> render ring + presence. No framework, no polling.
+  // -> /ws?room= -> render ring + parcel + reveal. No framework, no polling.
   var myId = null;
   var roomId = null;
   var socket = null;
@@ -10,6 +10,8 @@
   var stateCount = null;
   var presenceCount = null;
   var retriedGoneRoom = false;
+  var revealTimer = null;
+  var lastRoundState = "lobby";
 
   function $(id) {
     return document.getElementById(id);
@@ -49,6 +51,38 @@
     return res.json();
   }
 
+  function seatPoint(i, n) {
+    var angle = ((-90 + (360 * i) / n) * Math.PI) / 180;
+    var radius = 36;
+    return {
+      left: (50 + radius * Math.cos(angle)).toFixed(2) + "%",
+      top: (50 + radius * Math.sin(angle)).toFixed(2) + "%",
+    };
+  }
+
+  function holderIdOf(msg) {
+    if (!msg) return null;
+    if (typeof msg.holder === "string" && msg.holder !== "") return msg.holder;
+    if (Array.isArray(msg.players) && typeof msg.holderIndex === "number") {
+      var p = msg.players[msg.holderIndex];
+      if (p && p.id != null) return String(p.id);
+    }
+    return null;
+  }
+
+  function playerNameOf(players, id) {
+    if (Array.isArray(players)) {
+      for (var i = 0; i < players.length; i += 1) {
+        var p = players[i] || {};
+        if (String(p.id) === String(id)) {
+          if (p.name != null && p.name !== "") return String(p.name);
+          return String(p.id);
+        }
+      }
+    }
+    return String(id);
+  }
+
   function renderRing(players) {
     var ring = $("ring");
     if (!ring) return;
@@ -63,6 +97,11 @@
       if (isBot) cls += " is-bot";
       if (myId && (p.pid === myId || p.id === myId)) cls += " is-self";
       li.className = cls;
+      if (list.length > 0) {
+        var pt = seatPoint(i, list.length);
+        li.style.left = pt.left;
+        li.style.top = pt.top;
+      }
       var dot = document.createElement("span");
       dot.className = "seat-dot";
       dot.setAttribute("aria-hidden", "true");
@@ -75,6 +114,77 @@
       li.appendChild(label);
       ring.appendChild(li);
     }
+  }
+
+  function renderParcel(players, holderId) {
+    var parcel = document.querySelector(".parcel");
+    if (!parcel) return;
+    var list = Array.isArray(players) ? players : [];
+    var id = holderId != null ? String(holderId) : "";
+    parcel.setAttribute("data-holder", id);
+    var idx = -1;
+    for (var i = 0; i < list.length; i += 1) {
+      var p = list[i] || {};
+      if (String(p.id) === id) {
+        idx = i;
+        break;
+      }
+    }
+    if (idx !== -1 && list.length > 0) {
+      var pt = seatPoint(idx, list.length);
+      parcel.style.left = pt.left;
+      parcel.style.top = pt.top;
+    }
+    var ring = $("ring");
+    if (ring) {
+      var seats = ring.querySelectorAll(".seat");
+      for (var s = 0; s < seats.length; s += 1) {
+        var el = seats[s];
+        if (el.getAttribute("data-id") === id && id !== "") el.classList.add("is-holder");
+        else el.classList.remove("is-holder");
+      }
+    }
+  }
+
+  function renderReveal(msg) {
+    var card = document.querySelector(".reveal-card");
+    if (!card) return;
+    var state = msg && msg.state;
+    if (state === "revealed") {
+      var holderId = holderIdOf(msg);
+      var name = holderId != null ? playerNameOf(msg.players, holderId) : "";
+      var layers = msg.layers;
+      var layerText = typeof layers === "number" ? String(layers) : "";
+      var nameEl = card.querySelector(".reveal-name");
+      var layerEl = card.querySelector(".reveal-layers");
+      if (nameEl) nameEl.textContent = name;
+      if (layerEl) layerEl.textContent = "unwraps layer " + layerText;
+      if (!nameEl && !layerEl) card.textContent = name + " unwraps layer " + layerText;
+      card.hidden = false;
+      void card.offsetWidth;
+      card.classList.add("is-open");
+      if (revealTimer) clearTimeout(revealTimer);
+      revealTimer = setTimeout(function () {
+        card.classList.remove("is-open");
+        card.hidden = true;
+        revealTimer = null;
+      }, 3000);
+    } else {
+      if (revealTimer) {
+        clearTimeout(revealTimer);
+        revealTimer = null;
+      }
+      card.classList.remove("is-open");
+      card.hidden = true;
+    }
+  }
+
+  function updateRoundButtons(state) {
+    lastRoundState = state;
+    var startBtn = $("start-btn");
+    var tapBtn = $("tap-btn");
+    if (startBtn) startBtn.disabled = state !== "lobby";
+    if (tapBtn) tapBtn.disabled = state !== "passing";
   }
 
   function renderPresence() {
@@ -135,6 +245,21 @@
         if (Array.isArray(msg.players)) {
           stateCount = msg.players.length;
           renderRing(msg.players);
+          try {
+            renderParcel(msg.players, holderIdOf(msg));
+          } catch {
+            // Parcel is decorative; a bad snapshot must never break the ring.
+          }
+        }
+        try {
+          renderReveal(msg);
+        } catch {
+          // Reveal failures must never break the state path.
+        }
+        try {
+          updateRoundButtons(msg.state);
+        } catch {
+          // Button gating must never break the state path.
         }
         renderPresence();
       } else if (msg.type === "presence") {
@@ -143,7 +268,7 @@
           renderPresence();
         }
       } else if (msg.type === "event") {
-        // Game events (pass/stop/reveal/finish) are out of scope for the shell.
+        // Game events (pass/stop/reveal/finish) are rendered via state snapshots.
       } else if (msg.type === "error") {
         fallBackToFreshRoom();
       }
@@ -263,6 +388,78 @@
     done();
   }
 
+  function wireRoundControls() {
+    var startBtn = $("start-btn");
+    if (startBtn) {
+      startBtn.addEventListener("click", function () {
+        if (!roomId) {
+          setStatus("no room", false);
+          return;
+        }
+        startBtn.disabled = true;
+        fetch("/api/rooms/" + encodeURIComponent(roomId) + "/start", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          credentials: "same-origin",
+          body: JSON.stringify({}),
+        })
+          .then(function (res) {
+            if (!res.ok) setStatus("start failed", false);
+          })
+          .catch(function () {
+            setStatus("start failed", false);
+          })
+          .finally(function () {
+            try {
+              updateRoundButtons(lastRoundState);
+            } catch {
+              // Gating must never throw the control path.
+            }
+          });
+        try {
+          if (socket && socket.readyState === 1) socket.send(JSON.stringify({ type: "start" }));
+        } catch {
+          // WS send is fire-and-forget; HTTP is authoritative.
+        }
+      });
+    }
+    var tapBtn = $("tap-btn");
+    if (tapBtn) {
+      tapBtn.addEventListener("click", function () {
+        if (!roomId) {
+          setStatus("no room", false);
+          return;
+        }
+        tapBtn.disabled = true;
+        fetch("/api/rooms/" + encodeURIComponent(roomId) + "/tap", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          credentials: "same-origin",
+          body: JSON.stringify({}),
+        })
+          .then(function (res) {
+            if (!res.ok) setStatus("tap failed", false);
+          })
+          .catch(function () {
+            setStatus("tap failed", false);
+          })
+          .finally(function () {
+            try {
+              updateRoundButtons(lastRoundState);
+            } catch {
+              // Gating must never throw the control path.
+            }
+          });
+        try {
+          if (socket && socket.readyState === 1) socket.send(JSON.stringify({ type: "tap" }));
+        } catch {
+          // WS send is fire-and-forget; HTTP is authoritative.
+        }
+      });
+    }
+  }
+
   wireCopyLink();
+  wireRoundControls();
   boot();
 })();
