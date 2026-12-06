@@ -3,125 +3,29 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Pass the Parcel — skeleton</title>
-    <style>
-      :root {
-        --ink: #f4efe6;
-        --muted: #a9a294;
-        --bg: #10100f;
-        --card: #191917;
-        --line: #2b2b27;
-        --good: #7ac48d;
-        --warm: #e8b04b;
-      }
-      * { box-sizing: border-box; }
-      body {
-        margin: 0;
-        min-height: 100dvh;
-        display: grid;
-        place-items: center;
-        background: radial-gradient(120% 90% at 50% 0%, #1d1a16 0%, var(--bg) 60%);
-        color: var(--ink);
-        font: 16px/1.5 ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
-        padding: 24px;
-      }
-      main {
-        width: min(520px, 100%);
-        background: var(--card);
-        border: 1px solid var(--line);
-        border-radius: 18px;
-        padding: 28px;
-      }
-      h1 { margin: 0 0 4px; font-size: 22px; letter-spacing: -0.01em; }
-      p.sub { margin: 0 0 24px; color: var(--muted); font-size: 14px; }
-      .row {
-        display: flex; justify-content: space-between; align-items: baseline;
-        padding: 12px 0; border-top: 1px solid var(--line);
-      }
-      .row span:first-child { color: var(--muted); font-size: 14px; }
-      .num { font-variant-numeric: tabular-nums; font-weight: 600; font-size: 18px; }
-      #status { display: inline-flex; gap: 8px; align-items: center; }
-      .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--muted); }
-      .dot.on { background: var(--good); box-shadow: 0 0 0 4px rgb(122 196 141 / 0.15); }
-      .note {
-        margin-top: 22px; padding: 12px 14px; border-radius: 12px;
-        background: #14140f; border: 1px solid #33321f; color: var(--warm); font-size: 13px;
-      }
-    </style>
+    <title>Pass the Parcel</title>
+    <link rel="stylesheet" href="/style.css" />
+    <script src="/app.js" defer></script>
   </head>
   <body>
     <main>
       <h1>Pass the parcel</h1>
-      <p class="sub">Netlify Server skeleton — the socket is the point.</p>
+      <p class="sub">A warm room in ten seconds — your seat is marked.</p>
 
-      <div class="row">
-        <span>Server</span>
-        <span id="status"><i class="dot" id="dot"></i><b id="ws">connecting</b></span>
+      <div class="room-row">
+        <span>Room</span>
+        <span class="num" id="room-code">…</span>
       </div>
-      <div class="row">
-        <span>Server tick</span>
-        <span class="num" id="ticks">—</span>
-      </div>
-      <div class="row">
-        <span>Players in this room</span>
-        <span class="num" id="players">—</span>
-      </div>
-      <div class="row">
-        <span>Last pong</span>
-        <span class="num" id="pong">—</span>
+      <div class="room-row">
+        <span>Who is here</span>
+        <span class="num" id="presence" aria-live="polite">connecting…</span>
       </div>
 
-      <p class="note">
-        Open this page in a second tab. Both tabs share one process, so the player
-        count and the tick move in both at once — nothing here is polled.
-      </p>
+      <ul id="ring" aria-label="Players in this room"></ul>
+
+      <button id="copy-link" type="button">Copy invite link</button>
+      <p class="share-hint">open this in a second tab and play against yourself</p>
+      <p class="status" id="status" aria-live="polite">connecting…</p>
     </main>
-
-    <script>
-      const dot = document.getElementById("dot");
-      const wsLabel = document.getElementById("ws");
-      const ticksEl = document.getElementById("ticks");
-      const playersEl = document.getElementById("players");
-      const pongEl = document.getElementById("pong");
-
-      let socket;
-      let retry = 0;
-
-      function connect() {
-        const proto = location.protocol === "https:" ? "wss" : "ws";
-        socket = new WebSocket(`${proto}://${location.host}/ws`);
-
-        socket.onopen = () => {
-          retry = 0;
-          dot.classList.add("on");
-          wsLabel.textContent = "connected";
-        };
-
-        socket.onclose = () => {
-          dot.classList.remove("on");
-          wsLabel.textContent = "reconnecting";
-          retry = Math.min(retry + 1, 6);
-          setTimeout(connect, 400 * 2 ** retry);
-        };
-
-        socket.onmessage = (event) => {
-          const msg = JSON.parse(event.data);
-          if (msg.type === "hello" || msg.type === "tick" || msg.type === "pong") {
-            ticksEl.textContent = msg.ticks;
-          }
-          if (msg.type === "hello" || msg.type === "presence") {
-            playersEl.textContent = msg.players;
-          }
-          if (msg.type === "pong") {
-            pongEl.textContent = new Date(msg.at).toLocaleTimeString();
-          }
-        };
-      }
-
-      connect();
-      setInterval(() => {
-        if (socket && socket.readyState === 1) socket.send(JSON.stringify({ type: "ping" }));
-      }, 5000);
-    </script>
   </body>
 </html>
