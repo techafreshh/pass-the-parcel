@@ -5,6 +5,7 @@ import express from "express";
 import { WebSocketServer } from "ws";
 import { createRoom, TICK_MS } from "./game.mjs";
 import { ensureBots, ringPlayers, publicPlayers, botIdsFromGame } from "./bots.mjs";
+import { friendlyName } from "./names.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const publicDir = path.resolve(here, "../../public");
@@ -335,7 +336,12 @@ app.post("/api/rooms", (req, res) => {
   };
   rooms.set(roomId, room);
   const playerId = `p-${newId(6)}`;
-  room.seats.push({ id: playerId, name: playerId, isBot: false, createdAt: Date.now() });
+  room.seats.push({
+    id: playerId,
+    name: friendlyName(room.seats.map((seat) => seat.name)),
+    isBot: false,
+    createdAt: Date.now(),
+  });
   try {
     ensureBots(room);
   } catch {
@@ -372,7 +378,10 @@ app.post("/api/rooms/:id/join", (req, res) => {
   if (room.seats.length >= MAX_SEATS) return bad(res, 409, "room is full");
   let playerId = `p-${newId(6)}`;
   while (room.seats.some((seat) => seat.id === playerId) || playerId === cookiePid) playerId = `p-${newId(6)}`;
-  const name = typeof input.name === "string" && input.name.trim() !== "" ? input.name.trim() : playerId;
+  const name =
+    typeof input.name === "string" && input.name.trim() !== ""
+      ? input.name.trim()
+      : friendlyName(room.seats.map((seat) => seat.name));
   room.seats.push({ id: playerId, name, isBot: false, createdAt: Date.now() });
   try {
     if (!room.game) ensureBots(room);

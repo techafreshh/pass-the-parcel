@@ -173,7 +173,7 @@ test("client source contains the room/join/ws/participants/copy contract", () =>
     assert.ok(html.includes(token), `index.html must contain ${token}`);
   }
   assert.ok(
-    html.includes("open this in a second tab and play against yourself"),
+    html.toLowerCase().includes("open this in a second tab and play against yourself"),
     "index.html must contain the share line",
   );
 
@@ -182,8 +182,9 @@ test("client source contains the room/join/ws/participants/copy contract", () =>
     "?room=",
     "/api/rooms",
     "/join",
-    "/ws?room=",
-    "participants",
+    "/ws",
+    "searchParams",
+    "in the room",
     "clipboard",
     "location.href",
     "credentials",
@@ -193,6 +194,18 @@ test("client source contains the room/join/ws/participants/copy contract", () =>
     assert.ok(js.includes(token), `app.js must contain ${token}`);
   }
   assert.ok(js.includes("POST"), "app.js must POST to create/join");
+
+  // Regression guard: the socket URL must be resolved by the URL parser. A
+  // hand-built proto + "//" + host concatenation has no scheme separator, so
+  // the browser reads it as a relative path and every handshake 400s.
+  assert.ok(
+    js.includes('new URL("/ws", window.location.href)'),
+    "app.js must resolve the socket URL against the page",
+  );
+  assert.ok(
+    !/["']\s*\+\s*"\/\/"\s*\+\s*window\.location\.host/.test(js),
+    "app.js must not hand-concatenate the socket origin",
+  );
 
   // Styles carry the token subset and the 360px/reduced-motion guards.
   for (const token of ["--bg", "--surface", "--line", "--ink", "--muted", "--ease-hop", "#ring", "#copy-link"]) {

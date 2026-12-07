@@ -4,44 +4,49 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Pass the Parcel</title>
+    <meta name="description" content="A live holiday party game. The parcel moves because a server owns the clock." />
     <link rel="stylesheet" href="/style.css" />
     <script src="/app.js" defer></script>
   </head>
   <body>
     <main>
-      <h1>Pass the parcel</h1>
-      <p class="sub">A warm room in ten seconds — your seat is marked.</p>
-
-      <div class="room-row">
-        <span>Room</span>
-        <span class="num" id="room-code">…</span>
-      </div>
-      <div class="room-row">
-        <span>Who is here</span>
-        <span class="num" id="presence" aria-live="polite">connecting…</span>
-      </div>
+      <header class="room-head">
+        <h1>Pass the Parcel</h1>
+        <p class="room-meta">
+          <span id="room-code">…</span>
+          <span class="dot-sep" aria-hidden="true">·</span>
+          <span id="presence" aria-live="polite">connecting…</span>
+        </p>
+      </header>
 
       <div id="stage">
         <ul id="ring" aria-label="Players in this room"></ul>
-        <div class="parcel" data-holder="" aria-label="Parcel"></div>
+        <div class="parcel" data-holder="" aria-label="The parcel"></div>
         <div class="reveal-card" hidden>
           <div class="reveal-name"></div>
+          <div class="reveal-gift"></div>
+          <div class="reveal-line"></div>
           <div class="reveal-layers"></div>
         </div>
         <div class="winner" hidden>
           <div class="winner-prize">Prize</div>
           <div class="winner-name"></div>
+          <div class="winner-line"></div>
           <ul class="winner-history"></ul>
           <button id="play-again" type="button">Play again</button>
-          <button id="winner-share" type="button">Copy invite link</button>
+          <button id="winner-share" type="button" class="pill">Copy invite link</button>
         </div>
       </div>
 
-      <button id="start-btn" type="button">Start</button>
-      <button id="tap-btn" type="button">Tap</button>
-      <button id="copy-link" type="button">Copy invite link</button>
-      <p class="share-hint">open this in a second tab and play against yourself</p>
-      <p class="status" id="status" aria-live="polite">connecting…</p>
+      <div class="actions">
+        <button id="start-btn" type="button">Start the music</button>
+        <div class="quiet-row">
+          <button id="tap-btn" type="button" class="pill">Tap</button>
+          <button id="copy-link" type="button" class="pill">Invite</button>
+        </div>
+        <p class="share-hint">Open this in a second tab and play against yourself.</p>
+        <p class="status" id="status" aria-live="polite">connecting…</p>
+      </div>
     </main>
   </body>
 </html>

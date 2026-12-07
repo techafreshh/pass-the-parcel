@@ -71,6 +71,17 @@
     };
   }
 
+  // The parcel rests just inside the holder's seat rather than on top of it,
+  // so the name stays readable and the association is still obvious.
+  function parcelPoint(i, n) {
+    var angle = ((-90 + (360 * i) / n) * Math.PI) / 180;
+    var radius = 23;
+    return {
+      left: (50 + radius * Math.cos(angle)).toFixed(2) + "%",
+      top: (50 + radius * Math.sin(angle)).toFixed(2) + "%",
+    };
+  }
+
   function holderIdOf(msg) {
     if (!msg) return null;
     if (typeof msg.holder === "string" && msg.holder !== "") return msg.holder;
@@ -142,7 +153,7 @@
       }
     }
     if (idx !== -1 && list.length > 0) {
-      var pt = seatPoint(idx, list.length);
+      var pt = parcelPoint(idx, list.length);
       parcel.style.left = pt.left;
       parcel.style.top = pt.top;
     }
@@ -165,12 +176,18 @@
       var holderId = holderIdOf(msg);
       var name = holderId != null ? playerNameOf(msg.players, holderId) : "";
       var layers = msg.layers;
-      var layerText = typeof layers === "number" ? String(layers) : "";
+      var latest = Array.isArray(msg.reveals) && msg.reveals.length > 0 ? msg.reveals[msg.reveals.length - 1] : null;
       var nameEl = card.querySelector(".reveal-name");
+      var giftEl = card.querySelector(".reveal-gift");
+      var lineEl = card.querySelector(".reveal-line");
       var layerEl = card.querySelector(".reveal-layers");
-      if (nameEl) nameEl.textContent = name;
-      if (layerEl) layerEl.textContent = "unwraps layer " + layerText;
-      if (!nameEl && !layerEl) card.textContent = name + " unwraps layer " + layerText;
+      if (nameEl) nameEl.textContent = name ? name + " unwraps" : "unwraps";
+      if (giftEl) giftEl.textContent = latest && latest.card ? latest.card : "";
+      if (lineEl) lineEl.textContent = latest && latest.line ? latest.line : "";
+      if (layerEl) {
+        var left = typeof layers === "number" ? layers : null;
+        layerEl.textContent = left === null ? "" : left === 0 ? "last layer" : left + (left === 1 ? " layer left" : " layers left");
+      }
       card.hidden = false;
       void card.offsetWidth;
       card.classList.add("is-open");
@@ -179,7 +196,7 @@
         card.classList.remove("is-open");
         card.hidden = true;
         revealTimer = null;
-      }, 3000);
+      }, 3600);
     } else {
       if (revealTimer) {
         clearTimeout(revealTimer);
@@ -204,6 +221,12 @@
     else overlay.setAttribute("data-prize", prize);
     var nameEl = overlay.querySelector(".winner-name");
     if (nameEl) nameEl.textContent = msg.winner != null ? playerNameOf(msg.players, msg.winner) : "";
+    var lineEl = overlay.querySelector(".winner-line");
+    if (lineEl) {
+      var revealsArr = msg && Array.isArray(msg.reveals) ? msg.reveals : [];
+      var finalReveal = revealsArr.length > 0 ? revealsArr[revealsArr.length - 1] : null;
+      lineEl.textContent = finalReveal && finalReveal.line ? finalReveal.line : "";
+    }
     var list = overlay.querySelector(".winner-history");
     if (list) {
       list.textContent = "";
@@ -224,14 +247,23 @@
     lastRoundState = state;
     var startBtn = $("start-btn");
     var tapBtn = $("tap-btn");
-    if (startBtn) startBtn.disabled = state !== "lobby";
+    if (startBtn) {
+      startBtn.disabled = state !== "lobby";
+      // A disabled button that still says "Start the music" while music plays
+      // reads as broken, so the label follows the round.
+      if (state === "lobby") startBtn.textContent = "Start the music";
+      else if (state === "passing") startBtn.textContent = "Music playing…";
+      else if (state === "stopped") startBtn.textContent = "Music stopped";
+      else if (state === "revealed") startBtn.textContent = "Unwrapping…";
+      else if (state === "finished") startBtn.textContent = "Round over";
+    }
     if (tapBtn) tapBtn.disabled = state !== "passing";
   }
 
   function renderPresence() {
     var el = $("presence");
     var n = stateCount != null ? stateCount : presenceCount;
-    if (el && n != null) el.textContent = n + " participants";
+    if (el && n != null) el.textContent = n === 1 ? "you are here" : n + " in the room";
     var code = $("room-code");
     if (code && roomId) code.textContent = roomId;
   }
@@ -538,9 +570,14 @@
   }
 
   function connectRoom(id) {
-    var proto = window.location.protocol === "https:" ? "wss" : "ws";
+    // Build the socket URL with the URL API. A hand-concatenated
+    // proto + "//" + host has no scheme separator, so the browser resolves it
+    // as a relative path and the handshake 400s.
+    var socketUrl = new URL("/ws", window.location.href);
+    socketUrl.protocol = socketUrl.protocol === "https:" ? "wss:" : "ws:";
+    socketUrl.searchParams.set("room", id);
     // The pid cookie travels with the handshake automatically.
-    socket = new WebSocket(proto + "//" + window.location.host + "/ws?room=" + encodeURIComponent(id));
+    socket = new WebSocket(socketUrl.toString());
 
     socket.onopen = function () {
       retry = 0;
@@ -683,12 +720,12 @@
       btn.id = "mute-btn";
       // Shared ghost-button styling lives in style.css; the hook is best-effort only.
       try {
-        btn.classList.add("btn-ghost");
+        btn.classList.add("pill");
       } catch {
         // Class hook is best-effort only.
       }
       btn.type = "button";
-      btn.textContent = "Mute";
+      btn.textContent = "Sound off";
       btn.addEventListener("click", function () {
         try {
           audioMuted = !audioMuted;
@@ -697,7 +734,7 @@
           } catch {
             // Gain flip is best-effort only.
           }
-          btn.textContent = audioMuted ? "Unmute" : "Mute";
+          btn.textContent = audioMuted ? "Sound on" : "Sound off";
         } catch {
           // The mute toggle must never throw.
         }
@@ -782,7 +819,7 @@
           body: JSON.stringify({}),
         })
           .then(function (res) {
-            if (!res.ok) setStatus("start failed", false);
+            if (!res.ok && res.status !== 409) setStatus("start failed", false);
           })
           .catch(function () {
             setStatus("start failed", false);
@@ -816,7 +853,7 @@
           body: JSON.stringify({}),
         })
           .then(function (res) {
-            if (!res.ok) setStatus("tap failed", false);
+            if (!res.ok && res.status !== 409) setStatus("tap failed", false);
           })
           .catch(function () {
             setStatus("tap failed", false);

@@ -124,9 +124,9 @@ function waitOpen(ws, timeoutMs = 3000) {
 test("prize is the last deck card on every snapshot", () => {
   assert.ok(Array.isArray(DECK) && DECK.length >= 2, "deck must hold treats plus a grand prize");
   const room = createRoom({ seed: 42, players: ["ann", "ben"], layers: 3 });
-  assert.equal(room.getState().prize, DECK[DECK.length - 1]);
+  assert.equal(room.getState().prize, DECK[DECK.length - 1].card);
   room.start();
-  assert.equal(room.getState().prize, DECK[DECK.length - 1]);
+  assert.equal(room.getState().prize, DECK[DECK.length - 1].card);
 });
 
 test("final reveal of any layer count names the last card", () => {
@@ -157,7 +157,7 @@ test("stepping a 2-layer room to finished yields two reveals, human winner last"
   assert.equal(snap.reveals.length, 2);
   assert.equal(snap.winner, "ella");
   assert.equal(snap.reveals[1].holder, "ella");
-  assert.equal(snap.reveals[1].card, DECK[DECK.length - 1]);
+  assert.equal(snap.reveals[1].card, DECK[DECK.length - 1].card);
   assert.ok(Object.isFrozen(snap.reveals), "reveals must be a frozen copy");
 });
 

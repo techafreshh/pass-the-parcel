@@ -18,12 +18,18 @@ export const TICK_MS = 250;
 // Prize deck: every layer unwraps one treat and the final layer always
 // names the grand-prize card. Rooms with more layers than non-prize cards
 // cycle the non-prize cards; the last card is the prize by definition.
+// `line` is what the reveal card actually says Ã¢â‚¬â€ the unwrapping is the
+// emotional beat of the game, so it gets a sentence, not just a noun.
 export const DECK = [
-  "Chocolate Button",
-  "Jelly Sweet",
-  "Sticker Sheet",
-  "Toy Whistle",
-  "Grand Prize",
+  { card: "Chocolate Button", line: "One chocolate button, still in its foil. Eat it before someone else claims it." },
+  { card: "Jelly Sweet", line: "A jelly sweet in the shape of something. Nobody in the room can agree what." },
+  { card: "Sticker Sheet", line: "A sheet of stickers. You will put one on a laptop and regret it in March." },
+  { card: "Paper Crown", line: "A paper crown, folded flat. It fits exactly one person here, and they know it." },
+  { card: "Toy Whistle", line: "A plastic whistle. The adults will regret this by nine o'clock." },
+  { card: "Fortune Slip", line: "A paper slip: someone in this room is secretly very competitive." },
+  { card: "Brussels Sprout", line: "A single sprout, wrapped in three layers of paper. Cruel, but traditional." },
+  { card: "Bad Joke", line: "Why did the tree go to the party? It wanted to branch out." },
+  { card: "Grand Prize", line: "The last layer. The good chocolate, and the right to gloat until January." },
 ];
 
 // Maps a 0-based reveal index to a deck card so the final reveal of any
@@ -94,7 +100,7 @@ export function createRoom(options = {}) {
     holder: seats[0].id,
     stopTick: null,
     winner: null,
-    prize: DECK[DECK.length - 1],
+    prize: DECK[DECK.length - 1].card,
     reveals: [],
     interval: PASS_TICKS,
     nextPassAt: null,
@@ -122,7 +128,8 @@ export function createRoom(options = {}) {
         winnerId = seats[humanIndex].id;
       }
     }
-    room.reveals.push({ holder: winnerId, card: cardFor(room.reveals.length, room.totalLayers) });
+    const card = cardFor(room.reveals.length, room.totalLayers);
+    room.reveals.push({ holder: winnerId, card: card.card, line: card.line });
     room.layers -= 1;
     if (room.layers === 0) {
       room.state = "finished";
@@ -139,7 +146,7 @@ export function createRoom(options = {}) {
     room.ticks = 0;
     setHolder(0);
     room.winner = null;
-    room.prize = DECK[DECK.length - 1];
+    room.prize = DECK[DECK.length - 1].card;
     room.reveals = [];
     room.interval = PASS_TICKS;
     room.nextPassAt = PASS_TICKS;
@@ -204,8 +211,8 @@ export function createRoom(options = {}) {
       stopTick: room.stopTick,
       layers: room.layers,
       winner: room.winner,
-      prize: DECK[DECK.length - 1],
-      reveals: Object.freeze(room.reveals.map((r) => Object.freeze({ holder: r.holder, card: r.card }))),
+      prize: DECK[DECK.length - 1].card,
+      reveals: Object.freeze(room.reveals.map((r) => Object.freeze({ holder: r.holder, card: r.card, line: r.line }))),
       interval: room.interval,
       passInterval: room.interval,
       players: seats.map((seat) => ({ id: seat.id, isBot: seat.isBot })),
